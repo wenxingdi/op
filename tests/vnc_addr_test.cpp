@@ -169,4 +169,15 @@ TEST(VncAddrTest, CApiReturnsNullOnMissingVnc) {
     OpDestroy(handle);
 }
 
+// 2026-12-10 真机补的配对规则：VMUIFrame 属于 vmware.exe、客户机属于 vmware-vmx.exe，
+// pid 配不上，只能靠标题里的 VM 名配。这条纯函数是真机配对链的唯一可单测环节。
+TEST(VncAddrTest, FrameTitleToNameStripsWorkstationSuffix) {
+    EXPECT_EQ(op::net::VmFrameTitleToName(L"WIN10LTSB - VMware Workstation"), L"WIN10LTSB");
+    // 名字本身含 " - " 时取最后一个分隔符之前的部分（rfind，不是 find）。
+    EXPECT_EQ(op::net::VmFrameTitleToName(L"my - vm - VMware Workstation"), L"my - vm");
+    // 没有尾巴时原样返回，不能返回空串（否则配对退化成"任意窗口都算匹配"）。
+    EXPECT_EQ(op::net::VmFrameTitleToName(L"WIN10LTSB"), L"WIN10LTSB");
+    EXPECT_EQ(op::net::VmFrameTitleToName(L""), L"");
+}
+
 } // namespace

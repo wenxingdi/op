@@ -42,6 +42,13 @@ struct VncEndpoint {
 // 返回 true 表示至少找到一条；结果写入 out（按 prefers 排序，最可信的在前面）。
 bool FindVncAddr(HWND hwnd, DWORD pid, const std::wstring &ports, long prefer, std::vector<VncEndpoint> &out);
 
+// VMUIFrame 窗口标题 → VM 名（"WIN10LTSB - VMware Workstation" → "WIN10LTSB"）。
+//
+// 为什么单列成一个函数：VMUIFrame 属于 **vmware.exe（界面进程）**，客户机跑在
+// vmware-vmx.exe 里，两者 pid 天然不同 —— 按 pid 配对在本机 100% 配不上，只能靠
+// 标题里这段 VM 名配对。它是纯字符串规则，抽出来才能被单测覆盖（真机窗口不可造）。
+std::wstring VmFrameTitleToName(const std::wstring &title);
+
 // 一个 VMware 虚拟机实例。
 struct VmInstance {
     HWND hwnd = 0;                // VMUIFrame 窗口；找不到时为空

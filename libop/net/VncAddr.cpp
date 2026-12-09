@@ -431,6 +431,15 @@ bool FindVncAddr(HWND hwnd, DWORD pid, const std::wstring &ports, long prefer, s
     return !out.empty();
 }
 
+// VMUIFrame 标题 → VM 名。标题约定 "<VM 名> - VMware Workstation"；
+// 没有 " - " 时原样返回（不同版本/本地化的尾巴不同，不能硬匹配 "VMware Workstation"）。
+std::wstring VmFrameTitleToName(const std::wstring &title) {
+    const auto dash = title.rfind(L" - ");
+    if (dash == std::wstring::npos)
+        return title;
+    return title.substr(0, dash);
+}
+
 std::wstring VmInstance::ToJson() const {
     wchar_t buf[64];
     std::wstring s = L"{";
@@ -468,6 +477,12 @@ long EnumVm(bool with_config, std::vector<VmInstance> &out, std::wstring &out_js
     // 3) 用「VMUIFrame 窗口名 == Vmx 文件名（去后缀）」把窗口和进程配对。
     //    这是 VMware Workstation 的现存约定：窗口标题形如 "名 - VMware Workstation"，
     //    窗口的 mks 子窗口名形如 "VmxName"。配对失败时也保留进程条目（hwnd=0）。
+    //
+    //    2026-12-10 真机补：VMUIFrame 其实属于 **vmware.exe（界面进程）**，客户机跑在
+    //    vmware-vmx.exe 里 —— 两者的 pid 天然不同，按 pid 配对在本机 100% 配不上，
+    //    EnumVm 于是一直返回 hwnd=0，而"发现即接管"链的下游（vmware 绑定）恰恰要 hwnd。
+    //    所以下面增加两级兜底：按标题（displayName）配对 + 单开时唯一窗口兜底。
+    std::vector<bool> frame_used(ctx.frames.size(), false);
     std::vector<VmInstance> insts;
     for (DWORD pid : vmx_pids) {
         VmInstance vm;
@@ -480,13 +495,14 @@ long EnumVm(bool with_config, std::vector<VmInstance> &out, std::wstring &out_js
         // 4) 从窗口侧配对：遍历 mks 子窗口，其窗口名通常就是 vmx 文件主名。
         std::wstring matched_name;
         HWND matched_hwnd = 0;
-        for (const auto &frame : ctx.frames) {
+        for (size_t i = 0; i < ctx.frames.size(); ++i) {
             DWORD wpid = 0;
-            GetWindowThreadProcessId(frame.first, &wpid);
+            GetWindowThreadProcessId(ctx.frames[i].first, &wpid);
             if (wpid == pid) {
                 // 同一个 vmx 进程直接挂在 VMUIFrame 上（部分版本）
-                matched_hwnd = frame.first;
-                matched_name = frame.second;
+                matched_hwnd = ctx.frames[i].first;
+                matched_name = ctx.frames[i].second;
+                frame_used[i] = true;
                 break;
             }
         }
@@ -512,12 +528,44 @@ long EnumVm(bool with_config, std::vector<VmInstance> &out, std::wstring &out_js
             if (read_vmx_value(vm.vmx_path, L"RemoteDisplay.vnc.enabled", enabled)) {
                 std::wstring e = enabled;
                 std::transform(e.begin(), e.end(), e.begin(), ::towupper);
-                if (e == L"TRUE" && read_vmx_value(vm.vmx_path, L"RemoteDisplay.vnc.port", vnc_port))
+                if (e == L"TRUE") {
+                    // .vmx 只写 enabled="TRUE" 很常见（端口取默认 5900），
+                    // 原实现要求同时读到 port 才给地址，真机上就变成"开着 VNC 却报空"。
+                    if (!read_vmx_value(vm.vmx_path, L"RemoteDisplay.vnc.port", vnc_port) || vnc_port.empty())
+                        vnc_port = L"5900";
                     vm.vnc_addr = L"127.0.0.1:" + vnc_port;
+                }
+            }
+        }
+
+        // 4') 标题配对兜底：VMUIFrame 标题 "<displayName> - VMware Workstation"。
+        if (vm.hwnd == 0 && !vm.name.empty()) {
+            for (size_t i = 0; i < ctx.frames.size(); ++i) {
+                if (frame_used[i])
+                    continue;
+                if (_wcsicmp(VmFrameTitleToName(ctx.frames[i].second).c_str(), vm.name.c_str()) == 0) {
+                    vm.hwnd = ctx.frames[i].first;
+                    frame_used[i] = true;
+                    break;
+                }
             }
         }
 
         insts.push_back(std::move(vm));
+    }
+
+    // 5') 单开兜底：只有一个 VM、且只剩一个没被占用的窗口时直接配上。
+    //     多开时不敢猜（配错窗口的代价是截到别人的画面，且不会报错）。
+    if (insts.size() == 1 && insts[0].hwnd == 0) {
+        size_t unclaimed = 0, idx = 0;
+        for (size_t i = 0; i < ctx.frames.size(); ++i) {
+            if (!frame_used[i]) {
+                ++unclaimed;
+                idx = i;
+            }
+        }
+        if (unclaimed == 1)
+            insts[0].hwnd = ctx.frames[idx].first;
     }
 
     out = std::move(insts);

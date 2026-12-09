@@ -160,6 +160,20 @@ YOLO 早有 `--device=N`，OCR 侧完全没有 EP 选项。
   现在是同步拉帧）② Tight/JPEG 编码（需要 JPEG 解码器，且 Raw 兜底可用）③ 命名管道传输
   （只做了 TCP 与 WebSocket）；④ `DxGuard` 内核驱动保护（规划里本就标"不做"）。
 
+#### 真机复核（同一批，2026-12-10 01:40 收口）
+
+- **修 `EnumVm` 的 hwnd 恒为 0**：原按 pid 配 VMUIFrame，但真机上 VMUIFrame 属于 `vmware.exe`、
+  客户机画面属于 `vmware-vmx.exe`，pid 天然不同 → 改为**标题配对**（`<VM 名> - VMware Workstation`，
+  rfind 切前缀）+ 单开唯一窗口兜底，规则抽成 `op::net::VmFrameTitleToName()` 并补单测。
+- **修 `.vmx` 只写 `RemoteDisplay.vnc.enabled=TRUE` 时返回空地址**：端口缺省回落 5900。
+- 真机实测（VMware 客户机 `WIN10LTSB`，VNC `127.0.0.1:5900`）：VNC 绑定 76ms / 抓图 371ms；
+  VMware 绑定 client 1368x902 / 抓图 41ms；两通道同区像素 **0.00% 差异**；`Win+R` 注入像素差 **9.78%**、
+  点击开始按钮 **20.9%**（键鼠注入成立）；免字库找字在客户机记事本命中 `OPTest123`。
+  详见 `docs/2026-12/真机验证_VMware与VNC_20261210.md`。
+- 全量回归复跑：`800 用例`，唯一恒定 FAILED 仍是环境项
+  `HookCaptureTest.BindLoadsMissingGraphicsAndInputModulesOnDemand`；`CaptureModeTest.DownCpuAddsDelayAfterEachCapture`
+  在全量负载下偶发红（单独跑 698ms PASS，前置断言"未降载 5 次截图 <150ms"在满负载时抖动），非本批引入。
+
 ### 2026-11-27 第七十一批（docs：单 DLL 化交付收口 + 文档索引同步）
 
 **范围**：纯文档，无源码改动、无 DLL 重编；本仓库 `master` 二进制仍为共享 ORT 形态（3 文件）。
