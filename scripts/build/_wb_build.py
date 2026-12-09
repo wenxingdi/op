@@ -10,7 +10,9 @@ SDK_VER = "10.0.26100.0"
 # 在 op-perf（提效分支）里跑会**静默构建原始 op 仓库**，改的却是 op-perf 的源码
 # —— 表现为"改了代码但产物时间戳不变"，2026-12-10 实测踩过一次。
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-BUILD = os.path.join(REPO, "build", "nmake-x64-Release")
+BUILD = os.environ.get("OP_BUILD_DIR") or os.path.join(REPO, "build", "nmake-x64-Release")
+# 体积优化实验（op-min）：可以用 OP_BUILD_DIR 指到 build/nmake-x64-Size 等备用构建目录，
+# 详见 docs/2026-12/op-min体积压缩报告_20261210.md
 
 # MSVC 小版本随 VS 更新会变（本机 35207 -> 35228），自动取已安装的最高版本。
 _VCTOOLS = r"D:\Program Files\Microsoft Visual Studio\2022\Professional\VC\Tools\MSVC"

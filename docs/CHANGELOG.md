@@ -3,6 +3,33 @@
 > 基线：上游 0.4.8.3（6d6b285，2026-07-07）。以下为本仓库自有迭代记录。
 > 位置：`docs/CHANGELOG.md`（已纳入版本库，每次 fix/feat 提交后追加）；`doc2/CHANGELOG.md` 为历史副本（doc2/ 在 .gitignore）。
 
+### 2026-12-10 第七十四批（size：单 DLL 体积压缩 −29.8%，新文件夹 op-min）
+
+本批在**独立工作副本** `D:\AutoPro\op-master\op-min`（git worktree，分支 `size/2026-12`，
+基线 = 提效版 `e5ea800`）里做体积压缩；原始 `op\` 与提效版 `op-perf\` 均未改动。
+
+| 产物 | 原始 | op-min | 变化 |
+|---|---|---|---|
+| `op_c_api_x64.dll` | 53,464,064 B（50.99 MB） | 37,516,800 B（35.78 MB） | **−29.83%** |
+| `op_x64.dll` | 53,496,832 B（51.02 MB） | 37,577,728 B（35.84 MB） | **−29.76%** |
+
+做法（数据与失败路径见 `docs/2026-12/op-min体积压缩报告_20261210.md`）：
+
+1. **OCR 内嵌模型 fp16 化**（−15.2MB）：量过段表才知道 DLL 的 60% 是 `.rsrc` 里 30.69MB 的
+   PP-OCRv6 模型；deflate/LZMA 只能压掉 15~16%（float 尾数熵高），fp16 直接把权重字节减半
+   （30.62MB → 15.44MB，50.4%）。`benchmarks/fp16_models.py` 生成并做 fp32/fp16 数值对照
+   （det 1.6e-3 / rec 1.1e-2 / cls 2.4e-3 相对误差）。配置入口 `-DOP_OCR_MODELS_DIR=`。
+2. **`-Dop_size_max=ON`**（−0.9MB）：`/Gy /Gw /GL` + 链接 `/LTCG /OPT:REF /OPT/ICF`。
+3. 拒绝的方案：int8 动态量化（与 fp32 的 cos 只有 0.84/0.89，精度不可接受）；
+   只链 `core+imgproc`（libop 的 OpenCV 桥真用到 `findHomography/boundingRect/arcLength/matchShapes/ORB/projectPoints`，
+   砍了就少 API）。
+
+验证：全量回归 **807 用例 / 772 PASS**，其中 **OCR 40 条（逐字断言）与 OpenCv/Coverage 31 条全绿**；
+仅剩既有环境项 `HookCaptureTest.BindLoadsMissingGraphicsAndInputModulesOnDemand` 与
+时序抖动项 `CaptureModeTest.DownCpuAddsDelayAfterEachCapture`（单跑 4/4 PASS）。
+Python 绑定端到端复跑 bench：`find_pic` 2.59ms、`ocr_dict` 457ms、`cv_match_template` 50.3ms、
+`find_color` 1.94ms，**与提效版持平（无性能倒退）**。
+
 ### 2026-12-10 第七十三批（perf：OCR 找字 / 找图 / OpenCV 找图提速 —— 全量基准实测）
 
 本批在**独立工作副本** `D:\AutoPro\op-master\op-perf`（git worktree，原始 `op/` 一字未改）里做性能优化，

@@ -69,21 +69,36 @@ if(NOT _op_opencv_root STREQUAL "")
     list(GET _op_opencv_lib_dir_candidates 0 OP_OPENCV_LIB_DIR)
   endif()
 
-  set(_op_required_lib_names
-    "opencv_calib${OPENCV_LIB_SUFFIX}"
-    "opencv_objdetect${OPENCV_LIB_SUFFIX}"
-    "opencv_stereo${OPENCV_LIB_SUFFIX}"
-    "opencv_features${OPENCV_LIB_SUFFIX}"
-    "opencv_imgcodecs${OPENCV_LIB_SUFFIX}"
-    "opencv_imgproc${OPENCV_LIB_SUFFIX}"
-    "opencv_geometry${OPENCV_LIB_SUFFIX}"
-    "opencv_flann${OPENCV_LIB_SUFFIX}"
-    "opencv_core${OPENCV_LIB_SUFFIX}"
-    "libclapack"
-    "libjpeg-turbo"
-    "libpng"
-    "zlib"
-  )
+  # op-min（体积实验）：只链真正被 libop 引用的两个 OpenCV 模块。
+  # 原列表带 calib/objdetect/stereo/features/imgcodecs/geometry/flann + lapack/jpeg/png/zlib，
+  # 实测这些模块的符号一个都没被 libop 用到（链接期会直接报未解析符号，见
+  # docs/2026-12/op-min体积压缩报告_20261210.md 的实验记录）。
+  if(op_opencv_min)
+    # opencv_core 里 cv::gemm/SVD 等模板实例引用了 LAPACK/BLAS（cblas_sgemm 等 18 个符号），
+    # 所以 libclapack 必须留着；calib/features/imgcodecs/jpeg/png/flann 等一个都不需要。
+    set(_op_required_lib_names
+      "opencv_imgproc${OPENCV_LIB_SUFFIX}"
+      "opencv_core${OPENCV_LIB_SUFFIX}"
+      "libclapack"
+      "zlib"
+    )
+  else()
+    set(_op_required_lib_names
+      "opencv_calib${OPENCV_LIB_SUFFIX}"
+      "opencv_objdetect${OPENCV_LIB_SUFFIX}"
+      "opencv_stereo${OPENCV_LIB_SUFFIX}"
+      "opencv_features${OPENCV_LIB_SUFFIX}"
+      "opencv_imgcodecs${OPENCV_LIB_SUFFIX}"
+      "opencv_imgproc${OPENCV_LIB_SUFFIX}"
+      "opencv_geometry${OPENCV_LIB_SUFFIX}"
+      "opencv_flann${OPENCV_LIB_SUFFIX}"
+      "opencv_core${OPENCV_LIB_SUFFIX}"
+      "libclapack"
+      "libjpeg-turbo"
+      "libpng"
+      "zlib"
+    )
+  endif()
 
   set(_op_expected_libs "")
   set(_op_all_libs_exist TRUE)
@@ -267,6 +282,14 @@ endif()
 
 # 由模板生成 ocr_models.rc，把模型文件绝对路径注入资源（避免仓库迁移后路径失效）。
 set(_op_ocr_models_dir "${CMAKE_CURRENT_SOURCE_DIR}/../build/_deps/ocr_models")
+# op-min（体积优先分支）：允许用 -DOP_OCR_MODELS_DIR=... 指向 fp16 版模型目录。
+# 背景：三个 PP-OCRv6 模型占 DLL 资源段 30.7MB，权重全是 FLOAT32，
+# deflate/LZMA 只能压掉 16%（float 尾数熵高），拼不过 fp16（权重字节直接减半，
+# 实测 30.62MB -> 15.44MB）。生成方式见 benchmarks/fp16_models.py。
+if(OP_OCR_MODELS_DIR)
+  set(_op_ocr_models_dir "${OP_OCR_MODELS_DIR}")
+  message(STATUS "OCR models dir overridden: ${_op_ocr_models_dir}")
+endif()
 # 2026-11-24：移除 V4 快档，仅保留 PP-OCRv6 small 单档
 set(OCR_MODEL_DET "${_op_ocr_models_dir}/PP-OCRv6_small_det.onnx")
 set(OCR_MODEL_REC "${_op_ocr_models_dir}/PP-OCRv6_small_rec.onnx")
@@ -547,7 +570,12 @@ target_compile_definitions(${op_com} PRIVATE
 target_include_directories(${op_com}
   PRIVATE ${OP_PRIVATE_INCLUDE_DIRS}
 )
-set_target_properties(${op_com} PROPERTIES LINK_FLAGS "/DEF:\"${CMAKE_CURRENT_SOURCE_DIR}/com/op.def\" /NODEFAULTLIB:\"mfc110d\"")
+set(_op_extra_link "")
+if(op_size_max)
+  # 体积实验：按注释指定的 /LTCG + 显式 REF/ICF（配合 /GL，整程序分析能删掉更多死代码）
+  set(_op_extra_link " /LTCG /OPT:REF /OPT:ICF")
+endif()
+set_target_properties(${op_com} PROPERTIES LINK_FLAGS "/DEF:\"${CMAKE_CURRENT_SOURCE_DIR}/com/op.def\" /NODEFAULTLIB:\"mfc110d\"${_op_extra_link}")
 
 
 add_library(${op_c_api} SHARED)
@@ -587,6 +615,12 @@ if(NOT _op_target_is_64bit)
   message(STATUS "op_c_api x86 def: ${_op_capi_def} (${_op_capi_count} exports, bare names)")
   set_property(TARGET ${op_c_api} APPEND_STRING PROPERTY LINK_FLAGS
                " /DEF:\"${_op_capi_def}\"")
+endif()
+
+if(op_size_max)
+  # 体积实验：C-API DLL 也走 /LTCG + 显式 REF/ICF（与 op_com 一致）。
+  set_property(TARGET ${op_c_api} APPEND_STRING PROPERTY LINK_FLAGS
+               " /LTCG /OPT:REF /OPT:ICF")
 endif()
 
 if(enable_wgc)

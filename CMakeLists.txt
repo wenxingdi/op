@@ -195,6 +195,17 @@ if ("${CMAKE_CXX_COMPILER_ID}" STREQUAL "MSVC")
     set(CMAKE_C_FLAGS_DEBUG "/MT /Zi /EHa")
     set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "/MT /O2  /EHa")
     set(CMAKE_C_FLAGS_RELWITHDEBINFO "/MT /O2 /EHa")
+    # op-min（体积优先分支）：op_size_max=ON 时打开"能省体积"的编译/链接开关。
+    #   /Gy 函数级分段、/Gw 数据级分段 -> 链接器能按函数/常量粒度丢弃
+    #   /GL + /LTCG                   -> 跨编译单元优化，能进一步内联/删除死代码
+    # 链接侧另加 /OPT:REF /OPT:ICF（Release 默认已有 REF，这里显式化方便对照实验）。
+    option(op_size_max "体积优先：分段+全程序优化（op-min 专用）" OFF)
+    option(op_opencv_min "体积优先：只链 opencv_core+imgproc（op-min 专用）" OFF)
+    if(op_size_max)
+        MESSAGE(STATUS "----------------op_size_max enabled----------------")
+        set(CMAKE_CXX_FLAGS_RELEASE "/MT /O2 /EHa /Gy /Gw /GL")
+        set(CMAKE_C_FLAGS_RELEASE "/MT /O2 /EHa /Gy /Gw")
+    endif()
 endif()
 
 IF(CMAKE_SIZEOF_VOID_P EQUAL 8)
