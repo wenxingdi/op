@@ -54,6 +54,12 @@ class BindingSession : public op::net::vmware::IGrabGate {
     virtual long SetDxAttr(long attr, long value);
     // 返回当前的 dx 输入通道开关掩码。
     virtual long GetDxAttr();
+    // 窗口假激活（2026-12-09，功能增强规划 阶段一 #5.2，对应 dx.public.fake.window.min）。
+    // mode: 0 关 / 1 开。会话级配置：解绑不清空，下次 dx 输入绑定后自动下发。
+    // 目标进程必须已注入输入 Hook（即 mouse/keypad 用 dx）；否则返回 0。
+    virtual long SetFakeActive(long mode);
+    // 返回当前假激活开关（0/1）。
+    virtual long GetFakeActive();
     // 返回当前绑定的显示窗口句柄。使用 BindWindowEx 时，输入句柄可能不同于这个句柄。
     virtual LONG_PTR GetBindWindow();
     virtual long IsBind();
@@ -107,6 +113,8 @@ class BindingSession : public op::net::vmware::IGrabGate {
     bool _dx_attr_from_suffix;
     // 每次截图成功后的强制延时毫秒数(0-100),由 DownCpu 维护,不随解绑重置。
     int _down_cpu_rate = 0;
+    // 窗口假激活开关（0/1），会话级：不随解绑重置，下次 dx 绑定后自动下发。
+    int _fake_active = 0;
     // VMware 绑定状态（2026-12-09，功能增强规划 阶段一 #1）。
     // _vmware: 本次绑定是否含 vmware 显示/输入；_vmware_grab: grab 策略；
     // _vmware_capture_wnd: 真正 BitBlt 的客户机画面窗口（可能等于 _display_hwnd）。

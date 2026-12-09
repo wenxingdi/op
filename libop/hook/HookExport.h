@@ -24,6 +24,13 @@ DLL_API long __stdcall SetInputLock(int lock);
 // 返回值:1 成功，0失败
 DLL_API long __stdcall SetInputAttr(int attrs);
 
+// 描述： 窗口假激活（对应 dx.public.fake.window.min）。
+//        mode=1 时目标进程内吞掉 WM_SIZE(SIZE_MINIMIZED)，把 WM_ACTIVATE/
+//        WM_ACTIVATEAPP/WM_NCACTIVATE 的失活改写成激活后再转发，让"后台才停
+//        渲染/停音频"的程序维持工作。mode=0 关闭。
+// 返回值:1 成功，0失败
+DLL_API long __stdcall SetFakeActive(int mode);
+
 // 描述： 获取目标进程内最近一次 SetCursor 的光标 hash。
 DLL_API unsigned long long __stdcall GetInputCursorShapeHash();
 

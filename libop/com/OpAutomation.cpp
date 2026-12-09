@@ -1216,6 +1216,16 @@ STDMETHODIMP OpAutomation::EnableShareDict(BSTR name, LONG *ret) {
     return S_OK;
 }
 
+STDMETHODIMP OpAutomation::SetFakeActive(LONG mode, LONG *ret) {
+    obj.SetFakeActive(mode, ret);
+    return S_OK;
+}
+
+STDMETHODIMP OpAutomation::GetFakeActive(LONG *ret) {
+    obj.GetFakeActive(ret);
+    return S_OK;
+}
+
 STDMETHODIMP OpAutomation::GetDict(LONG idx, LONG font_index, BSTR *retstr) {
     std::wstring s;
     obj.GetDict(idx, font_index, s);

@@ -422,6 +422,10 @@ long BindingSession::BindWindowEx(LONG_PTR display_hwnd, LONG_PTR input_hwnd, co
                        op::hook::input_hook_client::SetInputAttr(inputWnd, _dx_attr) != 1) {
                 setlog("apply dx input attr failed. hwnd=%p attr=%d", inputWnd, _dx_attr);
             }
+            // 假激活是会话级配置，绑定成功后按当前值下发（默认 0 不打扰远端）。
+            if (_fake_active != 0 && op::hook::input_hook_client::SetFakeActive(inputWnd, _fake_active) != 1) {
+                setlog("apply fake active failed. hwnd=%p mode=%d", inputWnd, _fake_active);
+            }
         }
     }
 
@@ -537,6 +541,23 @@ long BindingSession::SetDxAttr(long attr, long value) {
         return 1;
 
     return op::hook::input_hook_client::SetInputAttr(_input_hwnd, _dx_attr);
+}
+
+long BindingSession::SetFakeActive(long mode) {
+    if (mode != 0 && mode != 1)
+        return 0;
+    _fake_active = static_cast<int>(mode);
+
+    // 与 SetDxAttr 同构：当前没有生效中的 dx 输入绑定就只记配置，等绑定后下发。
+    if (!_is_bind || !_input_hwnd ||
+        (_mouse_mode != INPUT_TYPE::IN_DX && _keypad_mode != INPUT_TYPE::IN_DX))
+        return 1;
+
+    return op::hook::input_hook_client::SetFakeActive(_input_hwnd, _fake_active);
+}
+
+long BindingSession::GetFakeActive() {
+    return _fake_active;
 }
 
 long BindingSession::GetDxAttr() {

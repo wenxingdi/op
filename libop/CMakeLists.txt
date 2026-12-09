@@ -140,6 +140,7 @@ set(OP_HOOK_SOURCES
   "hook/D3D12Capture.cpp"
   "hook/DisplayHook.cpp"
   "hook/DxCaptureCommon.cpp"
+  "hook/FakeActiveRule.cpp"
   "hook/InputHook.cpp"
   "hook/InputHookClient.cpp"
   "hook/HookExport.cpp"

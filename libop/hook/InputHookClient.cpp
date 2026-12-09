@@ -190,6 +190,31 @@ long call_set_input_attr(HWND hwnd, int attrs) {
     return ret;
 }
 
+// 窗口假激活（对应 dx.public.fake.window.min）。目标进程必须已注入输入 Hook，
+// 否则远端没有可改写的窗口过程 —— 这里不自行注入，避免"只想要假激活却触发全套注入"。
+long call_set_fake_active(HWND hwnd, int mode) {
+    DWORD pid = 0;
+    ::GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == 0)
+        return 0;
+
+    long ret = 0;
+    try {
+        blackbone::Process proc;
+        std::wstring dll_name;
+        if (!attach_target(pid, hwnd, L"fakeactive", proc, dll_name))
+            return 0;
+
+        using set_fake_active_t = long(__stdcall *)(int);
+        ret = call_hook_export<set_fake_active_t>(proc, dll_name, "SetFakeActive", mode);
+        proc.Detach();
+    } catch (...) {
+        setlog(L"input hook fake active RPC exception. pid=%d hwnd=%p", pid, hwnd);
+        ret = 0;
+    }
+    return ret;
+}
+
 // 轻量回环：只对已注入 Hook 的窗口调一次远端导出。BlackBone RPC 可能抛异常（目标进程
 // 状态异常时），这里全部兜住并按"不应答"返回。
 long call_ping_hook(HWND hwnd) {
@@ -338,6 +363,18 @@ long SetInputAttr(HWND hwnd, int attrs) {
         return 0;
 
     return call_set_input_attr(hwnd, attrs);
+}
+
+long SetFakeActive(HWND hwnd, int mode) {
+    if (!hwnd || (mode != 0 && mode != 1))
+        return 0;
+
+    std::lock_guard<std::mutex> guard(g_mutex);
+    // 与 SetInputAttr 同理：没有远端 Hook 就没有可改写的窗口过程。
+    if (g_bind_refs.find(hwnd) == g_bind_refs.end())
+        return 0;
+
+    return call_set_fake_active(hwnd, mode);
 }
 
 long PingHook(HWND hwnd) {

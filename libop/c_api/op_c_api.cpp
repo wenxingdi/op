@@ -1104,6 +1104,14 @@ int OP_CALL OpGetDxAttr(op_handle handle) {
     return call_ret(handle, [](op::Op &op, long *ret) { op.GetDxAttr(ret); });
 }
 
+int OP_CALL OpSetFakeActive(op_handle handle, int mode) {
+    return call_ret(handle, [&](op::Op &op, long *ret) { op.SetFakeActive(mode, ret); });
+}
+
+int OP_CALL OpGetFakeActive(op_handle handle) {
+    return call_ret(handle, [](op::Op &op, long *ret) { op.GetFakeActive(ret); });
+}
+
 intptr_t OP_CALL OpGetBindWindow(op_handle handle) {
     return call_intptr(handle, [](op::Op &op, LONG_PTR *ret) { op.GetBindWindow(ret); });
 }

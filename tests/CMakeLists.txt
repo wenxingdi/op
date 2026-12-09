@@ -241,6 +241,10 @@ set(OP_TEST_SOURCES
   # VMware 绑定（2026-12-09 阶段一 #1）：grab 策略矩阵 + 客户机画面窗口定位。
   # 后者用自建窗口树做替身，"绑错窗口截到工具栏"不依赖本机是否装有 VMware。
   "vmware_bind_test.cpp"
+  # 窗口假激活（2026-12-09 阶段一 #5.2，dx.public.fake.window.min 等价）：
+  # decideFakeActive 的消息改写矩阵。opWndProc 在被注入进程里跑，宿主无法把 hook
+  # 装到自己身上，所以判定逻辑抽成纯函数，这是唯一能确定性验证的切面。
+  "fake_active_test.cpp"
   # C API「null-handle 契约」冒烟：256 个导出里只有极少数进过 gtest，
   # 一旦某 API 忘了 null 检查 / 异常护栏 / 把内部负错误码透出去，回归网抓不到。
   # 本文件由 scripts/gen_c_api_null_handle_test.py 从 include/op_c_api.h 生成，勿手改。
@@ -298,7 +302,8 @@ target_sources(op_test PRIVATE ${OP_TEST_SOURCES})
 # 与枚举函数，所以把实现 .cpp 再编一份进测试进程（同 shared_frame 的 header-only 思路）。
 target_sources(op_test PRIVATE "${PROJECT_SOURCE_DIR}/libop/net/VncAddr.cpp"
                                "${PROJECT_SOURCE_DIR}/libop/ocr/SharedDict.cpp"
-                               "${PROJECT_SOURCE_DIR}/libop/net/VmwareBind.cpp")
+                               "${PROJECT_SOURCE_DIR}/libop/net/VmwareBind.cpp"
+                               "${PROJECT_SOURCE_DIR}/libop/hook/FakeActiveRule.cpp")
 target_compile_definitions(op_test PRIVATE _UNICODE UNICODE _CMAKE_BUILD)
 if(DEFINED OP_ARCH_DEFINITION AND NOT OP_ARCH_DEFINITION STREQUAL "")
   target_compile_definitions(op_test PRIVATE "${OP_ARCH_DEFINITION}")

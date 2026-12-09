@@ -397,6 +397,9 @@ class ATL_NO_VTABLE OpAutomation
     // 设置字库文件
     STDMETHOD(SetDict)(LONG idx, BSTR file_name, LONG *ret);
     STDMETHOD(EnableShareDict)(BSTR name, LONG *ret);
+    // 窗口假激活（dx.public.fake.window.min 等价）。mode 0=关 1=开，会话级。
+    STDMETHOD(SetFakeActive)(LONG mode, LONG *ret);
+    STDMETHOD(GetFakeActive)(LONG *ret);
     STDMETHOD(GetDict)(LONG idx, LONG font_index, BSTR *ret_str);
     // 设置内存字库文件
     STDMETHOD(SetMemDict)(LONG idx, SAFEARRAY *data, LONG *ret);

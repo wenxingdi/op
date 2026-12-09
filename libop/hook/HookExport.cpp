@@ -176,6 +176,15 @@ long __stdcall SetInputAttr(int attrs) {
     });
 }
 
+long __stdcall SetFakeActive(int mode) {
+    return guarded<long>("SetFakeActive", 0, [&]() -> long {
+        // 未 Hook 时没有窗口过程可改写，设置无意义（setup 会重置成默认关闭）。
+        if (!InputHook::is_hooked)
+            return 0;
+        return InputHook::setFakeActive(mode);
+    });
+}
+
 unsigned long long __stdcall GetInputCursorShapeHash() {
     return guarded<unsigned long long>("GetInputCursorShapeHash", 0ull,
                                        [&]() -> unsigned long long { return InputHook::cursorShapeHash(); });

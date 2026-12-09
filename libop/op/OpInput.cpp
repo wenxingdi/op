@@ -203,6 +203,14 @@ void op::Op::GetDxAttr(long *ret) {
     internal::set_result(ret, m_context->bkproc.GetDxAttr());
 }
 
+void op::Op::SetFakeActive(long mode, long *ret) {
+    internal::set_result(ret, m_context->bkproc.SetFakeActive(mode));
+}
+
+void op::Op::GetFakeActive(long *ret) {
+    internal::set_result(ret, m_context->bkproc.GetFakeActive());
+}
+
 void op::Op::GetBindWindow(LONG_PTR *ret) {
     internal::set_result(ret, m_context->bkproc.GetBindWindow());
 }

@@ -180,6 +180,8 @@ TEST(CApiNullHandle, AllHandleFunctionsReturnFailure) {
     EXPECT_EQ(OpDownCpu(nullptr, 0, 0), 0) << "OpDownCpu";
     EXPECT_EQ(OpSetDxAttr(nullptr, 0, 0), 0) << "OpSetDxAttr";
     EXPECT_EQ(OpGetDxAttr(nullptr), 0) << "OpGetDxAttr";
+    EXPECT_EQ(OpSetFakeActive(nullptr, 1), 0) << "OpSetFakeActive";
+    EXPECT_EQ(OpGetFakeActive(nullptr), 0) << "OpGetFakeActive";
     EXPECT_EQ(OpGetBindWindow(nullptr), 0) << "OpGetBindWindow";
     EXPECT_EQ(OpIsBind(nullptr), 0) << "OpIsBind";
     expect_empty(OpGetDisplayMethod(nullptr), "OpGetDisplayMethod");

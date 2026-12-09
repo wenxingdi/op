@@ -291,6 +291,10 @@ OP_C_API int OP_CALL OpDownCpu(op_handle handle, int type, int rate);
 // dx 输入通道开关：1=DirectInput 2=RawInput 4=窗口消息；attr=0 时 value 为完整掩码。
 OP_C_API int OP_CALL OpSetDxAttr(op_handle handle, int attr, int value);
 OP_C_API int OP_CALL OpGetDxAttr(op_handle handle);
+// 窗口假激活（dx.public.fake.window.min 等价）。mode: 0 关 / 1 开。会话级，解绑不重置。
+// 只对 dx 鼠标/键盘绑定有效；目标进程未注入 Hook 时返回 0（仅记录配置）。
+OP_C_API int OP_CALL OpSetFakeActive(op_handle handle, int mode);
+OP_C_API int OP_CALL OpGetFakeActive(op_handle handle);
 OP_C_API intptr_t OP_CALL OpGetBindWindow(op_handle handle);
 OP_C_API int OP_CALL OpIsBind(op_handle handle);
 // 当前实际生效的图色模式名（"normal"/"gdi2"/"dx.d3d11"/"normal.wgc"…），未绑定返回空串。

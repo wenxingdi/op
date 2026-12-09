@@ -523,6 +523,14 @@ class OP_API Op {
     void SetDxAttr(_In_ long attr, _In_ long value, _Out_ long *ret);
     // 获取当前的 dx 输入通道开关掩码。
     void GetDxAttr(_Out_ long *ret);
+    // 窗口假激活（对应 dx.public.fake.window.min）。只对 dx 鼠标/键盘绑定有效。
+    // mode=1 时目标进程内的 Hook 会吞掉 WM_SIZE(SIZE_MINIMIZED)，把 WM_ACTIVATE/
+    // WM_ACTIVATEAPP/WM_NCACTIVATE 的失活改写成激活，让"后台才停渲染/停音频"的程序
+    // 维持工作。mode=0 关闭。会话级配置：解绑不清空，下次 dx 绑定后自动下发。
+    // 目标进程未注入输入 Hook 时返回 0（此时只记录配置）。
+    void SetFakeActive(_In_ long mode, _Out_ long *ret);
+    // 返回当前假激活开关（0/1）。
+    void GetFakeActive(_Out_ long *ret);
     // 获取当前对象已经绑定的显示窗口句柄. 无绑定返回0
     void GetBindWindow(_Out_ LONG_PTR *ret);
     // 判定当前对象是否已绑定窗口.

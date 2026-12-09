@@ -40,6 +40,7 @@ unsigned long long InputHook::m_cursorHash = 0;
 unsigned long long InputHook::m_cursorMeta = 0;
 std::atomic<LONG> InputHook::m_inputLock = 0;
 std::atomic<LONG> InputHook::m_dxAttrs = DX_ATTR_ALL;
+std::atomic<LONG> InputHook::m_fakeActive = 0;
 bool InputHook::is_hooked = false;
 
 namespace {
@@ -1045,6 +1046,17 @@ bool InputHook::channelEnabled(int channel) {
     return (m_dxAttrs & channel) != 0;
 }
 
+int InputHook::setFakeActive(int mode) {
+    if (mode != 0 && mode != 1)
+        return 0;
+    m_fakeActive = mode;
+    return 1;
+}
+
+bool InputHook::fakeActive() {
+    return m_fakeActive != 0;
+}
+
 bool InputHook::mouseLocked() {
     return m_inputLock == 1 || m_inputLock == 2;
 }
@@ -1529,6 +1541,20 @@ LRESULT CALLBACK opWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam
     if ((InputHook::mouseLocked() && mouse_window_message(message)) ||
         (InputHook::keyboardLocked() && keyboard_window_message(message))) {
         return 1;
+    }
+
+    // 窗口假激活（2026-12-09，对应 dx.public.fake.window.min）。
+    // 目标程序常靠这几个信号判断"我在后台/被最小化"从而停渲染、停音频：
+    //   - WM_SIZE(SIZE_MINIMIZED)：最小化通知，直接吞掉（不能让 wndproc 看到）。
+    //   - WM_ACTIVATE / WM_ACTIVATEAPP / WM_NCACTIVATE 的失活分支：改写成激活态再转发。
+    // 只改写转发给原 wndproc 的参数，不改真实窗口状态 —— 真实最小化/失活照旧，
+    // 但目标程序自认为一直在前台。判定逻辑在 decideFakeActive，这里只做派发。
+    if (InputHook::fakeActive()) {
+        const FakeActiveDecision decision = decideFakeActive(true, message, wparam, lparam);
+        if (decision.action == FakeActiveAction::Swallow)
+            return 0;
+        if (decision.action == FakeActiveAction::ForceActive)
+            return ::CallWindowProc(g_rawWindowProc, hwnd, message, decision.wparam, lparam);
     }
 
     return ::CallWindowProc(g_rawWindowProc, hwnd, message, wparam, lparam);
