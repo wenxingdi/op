@@ -8,6 +8,7 @@
 #include "../../base/Utils.h"
 #include "../../hook/HookModule.h"
 #include "../../hook/HookRemoteCall.h"
+#include "../../hook/HookSelfInject.h"
 #include "../../hook/SharedFrame.h"
 #include "BlackBone/Process/Process.h"
 #include "BlackBone/Process/RPC/RemoteFunction.hpp"
@@ -26,6 +27,10 @@ namespace {
 
 constexpr DWORD kHookFrameReadyTimeoutMs = 200;
 constexpr DWORD kHookFramePollIntervalMs = 10;
+// winhook 自注入的等待上限：目标线程要在下一次消息泵时才会执行我们的钩子过程。
+// 1.5s 够慢速消息泵（16ms/帧的渲染循环）跑完几十轮，又不至于让"根本没消息泵"的
+// 目标白白卡太久。
+constexpr DWORD kHookWinhookTimeoutMs = 1500;
 
 void release_remote_display_hook(blackbone::Process &proc, const std::wstring &dllname) {
     using release_display_hook_t = long(__stdcall *)(void);
@@ -199,6 +204,20 @@ long HookCapture::BindEx(HWND hwnd, long render_type) {
 
     DWORD id = 0;
     ::GetWindowThreadProcessId(_hwnd, &id);
+
+    // winhook 自注入（dx.inject=winhook）：绕开 blackbone 的远程线程 + LoadLibrary。
+    // 刻意**不做**静默回落 —— 用户显式要这条通道，失败就必须暴露原因（回落成另一条
+    // 成功路径会让人以为 winhook 生效了，而实际被拦的可能正是它）。
+    if (_inject == op::hook::InjectMode::WindowHook) {
+        std::wstring why;
+        const long hook_ret = op::hook::InstallDisplayHookViaWindowHook(
+            hwnd, render_type, kHookWinhookTimeoutMs, &why);
+        if (hook_ret != 1) {
+            setlog(L"winhook inject failed. hwnd=%p render_type=%d (%s)", hwnd, render_type,
+                   why.c_str());
+        }
+        return hook_ret;
+    }
 
     // attach 进程。Attach / 模块枚举 / 注入 / 远程 RPC 任一步都可能抛（blackbone
     // 的 RPC 在目标异常/退出时抛异常是已知形态）——护栏收拢在 with_attached_process；

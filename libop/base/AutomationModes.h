@@ -74,12 +74,18 @@ constexpr int RDT_GL_FI = MAKE_RENDER(OPENGL, 4); // glFinish
 // 而不是新增 RENDER_TYPE：新增类型要同步改 get_image_type / createDisplay /
 // display_mode_name 三处 switch，且下游按 GET_RENDER_TYPE 分流的代码会全部漏判。
 constexpr int RDT_VMWARE = MAKE_RENDER(GDI, 5);
+// VNC 绑定（2026-12-09，功能增强规划 阶段三 #6）。
+// 帧来自 RFB 客户端自己的帧缓冲，与 GDI/DX 都无关，但同样只加 flag 不新增
+// RENDER_TYPE：新增类型会波及 get_image_type / createDisplay / display_mode_name
+// 三处 switch 与所有按 GET_RENDER_TYPE 分流的下游代码。
+constexpr int RDT_VNC = MAKE_RENDER(GDI, 6);
 
 enum INPUT_TYPE {
     IN_NORMAL = 0,
     IN_NORMAL2 = 1,
     IN_WINDOWS = 2,
     IN_DX = 3,
+    IN_VNC = 4,
 };
 // define Image byte format
 constexpr int IBF_R8G8B8A8 = 0;

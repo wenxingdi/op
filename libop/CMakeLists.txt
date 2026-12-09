@@ -114,6 +114,8 @@ set(OP_CAPTURE_SOURCES
   "capture/backends/GdiCapture.cpp"
   "capture/backends/DxgiCapture.cpp"
   "capture/backends/HookCapture.cpp"
+  # VNC 远端屏幕后端（2026-12-09，阶段三 #6）：帧来自 RFB 会话而非本地 DC。
+  "capture/backends/VncCapture.cpp"
 )
 if(enable_wgc)
   list(APPEND OP_CAPTURE_SOURCES "capture/backends/WgcCapture.cpp")
@@ -126,6 +128,9 @@ set(OP_INPUT_SOURCES
   "input/keyboard/KeyboardBackend.cpp"
   "input/keyboard/WinKeyboard.cpp"
   "input/keyboard/DxKeyboard.cpp"
+  # VNC 输入（RFB PointerEvent/KeyEvent，2026-12-09，阶段三 #6）
+  "input/keyboard/VncKeyboard.cpp"
+  "input/mouse/VncMouse.cpp"
   # 时间轴层（批 E 2026-11-22）：进程级输入事件总线 + JSONL 编解码。
   # 总线必须编进 libop：录制钩子挂在各输入后端里，后端就在这个库里。
   "input/InputEvent.cpp"
@@ -139,6 +144,8 @@ set(OP_HOOK_SOURCES
   "hook/D3D11Capture.cpp"
   "hook/D3D12Capture.cpp"
   "hook/DisplayHook.cpp"
+  "hook/DisplayBindOptions.cpp"
+  "hook/HookSelfInject.cpp"
   "hook/DxCaptureCommon.cpp"
   "hook/FakeActiveRule.cpp"
   "hook/InputHook.cpp"
@@ -205,6 +212,12 @@ set(OP_NETWORK_SOURCES
   "net/VncAddr.cpp"
   # VMware 绑定：grab 策略 + 客户机画面窗口定位（2026-12-09，阶段一 #1）
   "net/VmwareBind.cpp"
+  # VNC 绑定（2026-12-09，阶段三 #6）：承载层 + RFB 客户端 + 编码 + 认证 + 端点解析
+  "net/vnc/VncTransport.cpp"
+  "net/vnc/VncCrypto.cpp"
+  "net/vnc/VncCodec.cpp"
+  "net/vnc/RfbClient.cpp"
+  "net/vnc/VncBindSpec.cpp"
 )
 
 # ---- ONNX Runtime 可用性探测（特意放在源列表之前：列表要据此裁剪）--------------

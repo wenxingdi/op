@@ -11,16 +11,20 @@
 #include "../capture/backends/DxgiCapture.h"
 #include "../capture/backends/GdiCapture.h"
 #include "../capture/backends/HookCapture.h"
+#include "../capture/backends/VncCapture.h"
 #ifdef OP_ENABLE_WGC
 #include "../capture/backends/WgcCapture.h"
 #endif
 
 #include "../capture/sources/MemoryImageSource.h"
+#include "../hook/DisplayBindOptions.h"
 #include "../hook/HookProtocol.h"
 #include "../hook/InputHookClient.h"
 #include "../input/keyboard/DxKeyboard.h"
+#include "../input/keyboard/VncKeyboard.h"
 #include "../input/keyboard/WinKeyboard.h"
 #include "../input/mouse/DxMouse.h"
+#include "../input/mouse/VncMouse.h"
 #include "../net/VmwareBind.h"
 #include <memory>
 
@@ -30,12 +34,15 @@ using op::capture::DxgiCapture;
 using op::capture::GdiCapture;
 using op::capture::HookCapture;
 using op::capture::ICaptureBackend;
+using op::capture::VncCapture;
 #ifdef OP_ENABLE_WGC
 using op::capture::WgcCapture;
 #endif
 using op::input::DxKeyboard;
 using op::input::DxMouse;
 using op::input::KeyboardBackend;
+using op::input::VncKeyboard;
+using op::input::VncMouse;
 using op::input::WinKeyboard;
 using op::input::WinMouse;
 
@@ -197,6 +204,9 @@ constexpr DisplayModeEntry kDisplayModes[] = {
     {L"opengl.es", RDT_GL_ES},
     {L"opengl.fi", RDT_GL_FI},
     {L"vmware", RDT_VMWARE},
+    // VNC 的端点串（vnc://host:port）走 IsVncSpec 分支解析，这里只负责
+    // GetDisplayMethodName 能对外报出 "vnc"，以及裸 "vnc" 模式名的识别。
+    {L"vnc", RDT_VNC},
 };
 
 // 名字 → 模式；未命中返回 false。
@@ -223,6 +233,12 @@ const wchar_t *display_mode_name_full(int display) {
 const wchar_t *display_mode_name(int display) {
     const wchar_t *name = display_mode_name_full(display);
     return name[0] != L'\0' ? name : L"normal.auto";
+}
+
+// 是否属于"要往目标进程注入 op DLL"的显示模式（dx 与 opengl 全系都走 HookCapture）。
+bool is_injected_display(int mode) {
+    const auto rt = GET_RENDER_TYPE(mode);
+    return rt == RENDER_TYPE::DX || rt == RENDER_TYPE::OPENGL;
 }
 
 } // namespace
@@ -264,10 +280,42 @@ long BindingSession::BindWindowEx(LONG_PTR display_hwnd, LONG_PTR input_hwnd, co
     if (auto_display) {
         display_candidates = choose_auto_displays(displayWnd);
         display = display_candidates.front();
-    } else if (!display_mode_from_name(sdisplay, display)) {
-        setlog(L"error display mode: %s", sdisplay.c_str());
-        ::SetLastError(BIND_FAIL_DISPLAY_MODE);
-        return 0;
+    } else if (op::net::vnc::IsVncSpec(sdisplay)) {
+        // VNC 端点串直接当 display 模式用（vnc:// / vnc+ws:// / vnc+pipe:// + |选项）。
+        // 必须排在名字查表之前：它不是固定模式名，查表必然失败。
+        std::string vnc_err;
+        if (!op::net::vnc::ParseVncBindSpec(sdisplay, _vnc_spec, &vnc_err)) {
+            setlog(L"error vnc spec: %s (%s)", sdisplay.c_str(), vnc_err.c_str());
+            ::SetLastError(BIND_FAIL_VNC_SPEC);
+            return 0;
+        }
+        _vnc = true;
+        _vnc_client = std::make_shared<op::net::vnc::RfbClient>();
+        display = RDT_VNC;
+    } else {
+        // display 串允许带 `|`/`;` 分隔的选项（dx.inject=... 等，见 hook/DisplayBindOptions.h）。
+        // 先拆再查表：带选项的串一定不是一个合法模式名，直接查表必然失败。
+        std::wstring display_name;
+        std::wstring display_opts;
+        if (!op::hook::SplitDisplaySpec(sdisplay, display_name, display_opts) ||
+            !display_mode_from_name(display_name, display)) {
+            setlog(L"error display mode: %s", sdisplay.c_str());
+            ::SetLastError(BIND_FAIL_DISPLAY_MODE);
+            return 0;
+        }
+        std::string opt_err;
+        if (!op::hook::ParseDisplayBindOptions(display_opts, _display_options, &opt_err)) {
+            setlog(L"error display options: %s (%s)", sdisplay.c_str(), opt_err.c_str());
+            ::SetLastError(BIND_FAIL_DISPLAY_MODE);
+            return 0;
+        }
+        // 注入方式只对"要往目标进程塞 DLL"的显示模式有意义。写成 gdi|dx.inject=winhook
+        // 却静默忽略，用户会以为换了一条更隐蔽的通道，实际仍是 GDI 抓屏 —— 必须报错。
+        if (_display_options.inject_specified && !is_injected_display(display)) {
+            setlog(L"dx.inject is not applicable to display mode: %s", display_name.c_str());
+            ::SetLastError(BIND_FAIL_DISPLAY_MODE);
+            return 0;
+        }
     }
     if (!auto_display)
         display_candidates.push_back(display);
@@ -279,6 +327,8 @@ long BindingSession::BindWindowEx(LONG_PTR display_hwnd, LONG_PTR input_hwnd, co
     bool keypad_vmware = false;
     if (smouse == L"normal")
         mouse = INPUT_TYPE::IN_NORMAL;
+    else if (smouse == L"vnc")
+        mouse = INPUT_TYPE::IN_VNC;
     else if (smouse == L"windows")
         mouse = INPUT_TYPE::IN_WINDOWS;
     else if ((mouse_vmware = parse_vmware_input_mode(smouse, mouse_grab)))
@@ -302,6 +352,8 @@ long BindingSession::BindWindowEx(LONG_PTR display_hwnd, LONG_PTR input_hwnd, co
     int keypad_dx_mask = 0;
     if (skeypad == L"normal")
         keypad = INPUT_TYPE::IN_NORMAL;
+    else if (skeypad == L"vnc")
+        keypad = INPUT_TYPE::IN_VNC;
     else if (skeypad == L"normal.hd")
         keypad = INPUT_TYPE::IN_NORMAL2;
     else if (skeypad == L"windows")
@@ -324,9 +376,29 @@ long BindingSession::BindWindowEx(LONG_PTR display_hwnd, LONG_PTR input_hwnd, co
     // step 3.5 完整性预检：UIPI 会静默吞掉低完整性→高完整性的跨进程输入（windows 投递被丢、
     // dx 注入/RPC 失败但 API 照常返成功），绑定时看似成功实则一切键鼠操作无效。
     // normal 系是真输入不受 UIPI 影响，只拦依赖跨进程信任的输入模式。
+    // IN_VNC 走网络发 RFB 事件，不经过本机窗口消息/线程注入，UIPI 管不到它。
+    // VNC 显示配本机输入是最常见的误用：画面来自远端，鼠标却还在本地桌面移动，
+    // 现象是"截图对、点击全错"，排查成本极高。normal 视为未指定（收敛到 vnc），
+    // 其余本机注入通道与远端屏幕语义冲突，直接拒。
+    if (_vnc) {
+        if (mouse == INPUT_TYPE::IN_NORMAL)
+            mouse = INPUT_TYPE::IN_VNC;
+        else if (mouse != INPUT_TYPE::IN_VNC) {
+            setlog(L"vnc display requires mouse mode \"vnc\" (got: %s)", smouse.c_str());
+            ::SetLastError(BIND_FAIL_MOUSE_MODE);
+            return 0;
+        }
+        if (keypad == INPUT_TYPE::IN_NORMAL)
+            keypad = INPUT_TYPE::IN_VNC;
+        else if (keypad != INPUT_TYPE::IN_VNC) {
+            setlog(L"vnc display requires keypad mode \"vnc\" (got: %s)", skeypad.c_str());
+            ::SetLastError(BIND_FAIL_KEYPAD_MODE);
+            return 0;
+        }
+    }
     const bool cross_process_input =
-        (mouse != INPUT_TYPE::IN_NORMAL && mouse != INPUT_TYPE::IN_NORMAL2) ||
-        (keypad != INPUT_TYPE::IN_NORMAL && keypad != INPUT_TYPE::IN_NORMAL2);
+        (mouse != INPUT_TYPE::IN_NORMAL && mouse != INPUT_TYPE::IN_NORMAL2 && mouse != INPUT_TYPE::IN_VNC) ||
+        (keypad != INPUT_TYPE::IN_NORMAL && keypad != INPUT_TYPE::IN_NORMAL2 && keypad != INPUT_TYPE::IN_VNC);
     if (cross_process_input) {
         DWORD input_pid = 0;
         ::GetWindowThreadProcessId(inputWnd, &input_pid);
@@ -582,6 +654,12 @@ long BindingSession::reset_bind_state(bool restore_default_input) {
     _vmware = false;
     _vmware_grab = op::net::vmware::GrabPolicy::Auto;
     _vmware_capture_wnd = nullptr;
+    // VNC 状态同理随绑定生命周期；_vnc_client 由 capture/mouse/keyboard 共享持有，
+    // 这里最后释放（三者已在上面的 UnBind 里关闭会话）。
+    _vnc = false;
+    _vnc_spec = op::net::vnc::VncBindSpec();
+    _vnc_client.reset();
+    _display_options = op::hook::DisplayBindOptions();
 
     if (_capture) {
         _capture->UnBind();
@@ -828,6 +906,16 @@ bool BindingSession::requestCapture(int x1, int y1, int w, int h, Image &img) {
 }
 
 std::shared_ptr<ICaptureBackend> BindingSession::createDisplay(int mode) {
+    // VNC 必须先判：RDT_VNC 的 render type 是 GDI（刻意不复用新 RENDER_TYPE），
+    // 放到下面就会被 GDI 分支截走，绑定变成"抓本地桌面"这种最坏误判。
+    if (mode == RDT_VNC) {
+        auto cap = std::make_shared<VncCapture>();
+        cap->set_endpoint(_vnc_spec.endpoint_text, _vnc_spec.password);
+        cap->set_options(_vnc_spec.options);
+        // 与鼠标/键盘共用同一条 RFB 会话（由 BindWindowEx 建好）。
+        cap->set_client(_vnc_client);
+        return cap;
+    }
     if (mode == RDT_NORMAL || GET_RENDER_TYPE(mode) == RENDER_TYPE::GDI) {
         return std::make_shared<GdiCapture>();
     } else if (mode == RDT_NORMAL_DXGI) {
@@ -839,13 +927,20 @@ std::shared_ptr<ICaptureBackend> BindingSession::createDisplay(int mode) {
     }
 #endif
     else if (GET_RENDER_TYPE(mode) == RENDER_TYPE::DX) {
-        return std::make_shared<HookCapture>();
-    } else if (GET_RENDER_TYPE(mode) == RENDER_TYPE::OPENGL)
-        return std::make_shared<HookCapture>();
+        auto cap = std::make_shared<HookCapture>();
+        cap->set_inject_mode(_display_options.inject);
+        return cap;
+    } else if (GET_RENDER_TYPE(mode) == RENDER_TYPE::OPENGL) {
+        auto cap = std::make_shared<HookCapture>();
+        cap->set_inject_mode(_display_options.inject);
+        return cap;
+    }
     return nullptr;
 }
 
 std::unique_ptr<WinMouse> BindingSession::createMouse(int mode) {
+    if (mode == INPUT_TYPE::IN_VNC)
+        return std::make_unique<VncMouse>(_vnc_client);
     if (mode == INPUT_TYPE::IN_NORMAL || mode == INPUT_TYPE::IN_WINDOWS) {
         auto base = std::make_unique<WinMouse>();
         // VMware 输入：包一层 grab 装饰器，让所有鼠标入口（含 XButton/Wheel）统一
@@ -860,6 +955,8 @@ std::unique_ptr<WinMouse> BindingSession::createMouse(int mode) {
 }
 
 std::unique_ptr<KeyboardBackend> BindingSession::createKeypad(int mode) {
+    if (mode == INPUT_TYPE::IN_VNC)
+        return std::make_unique<VncKeyboard>(_vnc_client);
     if (mode == INPUT_TYPE::IN_DX)
         return std::make_unique<DxKeyboard>();
     return std::make_unique<WinKeyboard>();

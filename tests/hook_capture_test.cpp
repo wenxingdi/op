@@ -354,8 +354,66 @@ TEST_F(HookCaptureTest, Dx9EndSceneIsCapturedWithQuadrantPixels) {
         ReportOutcome(outcome);
 }
 
-// H3 真机判据：MSAA 后备缓冲必须先 resolve 再读回。
-// 修复前 dx9_capture 直接对多重采样面 GetRenderTargetData -> 恒返 D3DERR_INVALIDCALL
+// dx.inject=winhook：SetWindowsHookEx(WH_GETMESSAGE) 自注入（阶段四 #9）。
+// 判据强度说明：winhook 分支在 HookCapture::BindEx 里**刻意不做远程注入回落**，
+// 所以"绑定返回 1 + 四象限像素正确"只能由消息钩子那条路达成 —— 若将来有人加了
+// 静默回落，本用例会退化成恒真，届时必须先把回落去掉或改成可观测的日志判据。
+TEST_F(HookCaptureTest, Dx9WinhookInjectionCapturesQuadrantPixels) {
+    const CaptureOutcome outcome = Capture(L"d3d9", L"dx.d3d9|dx.inject=winhook");
+    if (!outcome.carrier_ok)
+        GTEST_SKIP() << "载体不可用：" << outcome.note;
+    if (!outcome.bound)
+        GTEST_SKIP() << "winhook 通道在本机不可用（" << outcome.note << "）";
+    EXPECT_EQ(outcome.mismatch, 0) << "winhook 注入成功但画面不对（疑似钩子过程装到了错误的帧源）";
+    if (outcome.mismatch != 0)
+        ReportOutcome(outcome);
+}
+
+// 选项解析的拒绝路径必须落到绑定阶段，并且 last-error 可区分。
+// 这里只做"非法选项一律拒绝"的判据（真注入在 winhook 用例里验证）。
+TEST_F(HookCaptureTest, DisplayOptionsRejectInvalidCombinations) {
+    struct Case {
+        const wchar_t *display;
+        const char *why;
+    };
+    // 拼错的注入方式值 / 未知键 / 注入方式用在非注入模式上 / 缺 '='。
+    const Case cases[] = {
+        {L"dx.d3d9|dx.inject=wndhook", "拼错的注入方式必须拒绝"},
+        {L"dx.d3d9|dx.inject", "缺 '=' 必须拒绝"},
+        {L"dx.d3d9|dx.attr=1", "未知键必须拒绝"},
+        {L"gdi|dx.inject=winhook", "非注入模式上写 dx.inject 必须拒绝"},
+        {L"normal|dx.inject=remote", "normal 模式上写 dx.inject 必须拒绝"},
+    };
+
+    // 只需要一个真实窗口承载 hwnd 校验：选项解析在 BindingSession 里排在**任何 dx 探测与
+    // 跨进程注入之前**（见 BindingSession.cpp 的 ParseDisplayBindOptions →
+    // SetLastError(BIND_FAIL_DISPLAY_MODE)），所以在本进程里建一个 STATIC 窗口就够。
+    //
+    // 为什么不继承 fixture 的载体：首版先试 dx_carrier（本机 dx 通道被安全软件按映像路径
+    // 拦截，载体 15s 起不来）、再试 plain_carrier（同样起不来）—— 一条纯逻辑判据被环境项
+    // 拖成 SKIP，等于这条新通路**永远没有判据**。判据不该依赖被测对象所在的环境。
+    HWND hwnd = ::CreateWindowExW(0, L"STATIC", L"op_dx_options_target", WS_OVERLAPPED,
+                                  0, 0, 120, 120, nullptr, nullptr, ::GetModuleHandleW(nullptr), nullptr);
+    ASSERT_NE(hwnd, nullptr) << "测试窗口创建失败";
+    struct WindowGuard {
+        HWND h;
+        ~WindowGuard() { ::DestroyWindow(h); }
+    } guard{hwnd};
+
+    op::Op op;
+    long ret = 0;
+    op.SetShowErrorMsg(3, &ret);
+    for (const Case &c : cases) {
+        ::SetLastError(0);
+        ret = 0;
+        op.BindWindow(static_cast<long>(reinterpret_cast<intptr_t>(hwnd)), c.display, L"windows",
+                      L"windows", 0, &ret);
+        EXPECT_EQ(ret, 0L) << c.why << " (display=" << c.display << ")";
+        EXPECT_EQ(::GetLastError(), 0x2002u) << c.why << " (display=" << c.display << ")";
+    }
+}
+
+// H3 真机判据：MSAA 后备缓冲必须先 resolve 再读回。// 修复前 dx9_capture 直接对多重采样面 GetRenderTargetData -> 恒返 D3DERR_INVALIDCALL
 // -> 一帧都截不到（mismatch=4）。反向验证：去掉 D3D9Capture.cpp 里的 resolve 分支后本用例必须 FAIL。
 // 载体回报 msaa=0 时说明本机/该后端不支持 MSAA -> SKIP，避免用例退化成恒真的假通过。
 TEST_F(HookCaptureTest, Dx9MsaaBackbufferIsResolvedAndCaptured) {

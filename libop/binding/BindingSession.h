@@ -7,11 +7,14 @@
 #include <utility>
 
 #include "../capture/ICaptureBackend.h"
+#include "../hook/DisplayBindOptions.h"
 
 #include "../input/keyboard/KeyboardBackend.h"
 #include "../input/mouse/WinMouse.h"
 #include "../net/VmwareBind.h"
 #include "../net/VmwareGrabMouse.h"
+#include "../net/vnc/RfbClient.h"
+#include "../net/vnc/VncBindSpec.h"
 
 namespace op::binding {
 
@@ -29,6 +32,7 @@ enum BindFailReason : unsigned long {
     BIND_FAIL_WGC_OS = 0x2007,         // normal.wgc 需要 Windows 10 1903+
     BIND_FAIL_CREATE_BACKEND = 0x2008, // 后端实例创建失败
     BIND_FAIL_BACKEND_BIND = 0x2009,   // 后端 Bind 失败（含 dx 钩子活性回环未通过）
+    BIND_FAIL_VNC_SPEC = 0x200A,       // VNC 端点串/选项非法
 };
 
 class BindingSession : public op::net::vmware::IGrabGate {
@@ -123,6 +127,15 @@ class BindingSession : public op::net::vmware::IGrabGate {
     HWND _vmware_capture_wnd = nullptr;
     // 上次 grab 的单调时间戳(ms)。EnsureGrab 用它做去抖：连续移动/连点不会每次都抢焦点。
     unsigned long long _vmware_last_grab_ms = 0;
+    // VNC 绑定状态（2026-12-09，功能增强规划 阶段三 #6）。
+    // _vnc_client 由 VncCapture / VncMouse / VncKeyboard 三方共用同一个 RFB 会话：
+    // 分开连会得到两条会话，服务端对"第二个查看者"的策略不一致（踢旧/拒绝/静默只读）。
+    bool _vnc = false;
+    op::net::vnc::VncBindSpec _vnc_spec;
+    std::shared_ptr<op::net::vnc::RfbClient> _vnc_client;
+    // display 串上的选项（dx.inject=...，见 hook/DisplayBindOptions.h）。
+    // 每次 BindWindowEx 重建，避免上一次绑定的选项泄漏到下一次。
+    op::hook::DisplayBindOptions _display_options;
     std::pair<wstring, wstring> _display_method;
     Image _pic;
 

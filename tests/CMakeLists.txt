@@ -248,6 +248,18 @@ set(OP_TEST_SOURCES
   # DirectML EP（2026-12-09 阶段一 #3）：--device 解析矩阵 + "DML 不可用时回退 CPU"。
   # 本机 ORT 是 CPU-only 版，GPU 路径跑不出来，故确定性验证钉在解析与回退语义上。
   "dml_device_test.cpp"
+  # dx 注入方式选项 + winhook 自注入引导记录（2026-12-09 阶段四 #9）：
+  # display 串拆分/选项拒绝矩阵 + 共享段记录布局与校验。真注入在 hook_capture_test.cpp。
+  "hook_self_inject_test.cpp"
+  # VNC 加密原语（2026-12-09 阶段三 #6）：已知答案向量（DES 向量 / 盐串 / 位反转）
+  # 全是纯计算，判据必须精确到字节 —— 密码算错时客户端只是"握手失败"，排查成本极高。
+  "vnc_crypto_test.cpp"
+  # VNC 帧解码器（2026-12-09 阶段三 #6）：raw/hextile/ZRLE 三条路径 + 越界/截断拒绝。
+  # 编码错位的表现是"画面花屏但不报错"，只能靠逐像素比对钉死。
+  "vnc_codec_test.cpp"
+  # VNC 绑定端到端（2026-12-09 阶段三 #6）：进程内起最小 RFB 3.8 服务端，
+  # 走完 绑定 → 取色 → 鼠标/键盘事件 → 解绑 全链路；另覆盖端点串/选项解析矩阵。
+  "vnc_bind_test.cpp"
   # C API「null-handle 契约」冒烟：256 个导出里只有极少数进过 gtest，
   # 一旦某 API 忘了 null 检查 / 异常护栏 / 把内部负错误码透出去，回归网抓不到。
   # 本文件由 scripts/gen_c_api_null_handle_test.py 从 include/op_c_api.h 生成，勿手改。
@@ -260,6 +272,10 @@ set(OP_TEST_SOURCES
   "../libop/base/Utils.cpp"
   "../libop/base/Environment.cpp"
   "../libop/base/AutomationModes.cpp"
+  # display 串选项解析（dx.inject=...）与 winhook 引导记录编解码：纯逻辑，
+  # 而 op_com 只导出 op.def 里的符号，测试链不到 -> 与 DxCaptureCommon 同一做法编入本目标。
+  "../libop/hook/DisplayBindOptions.cpp"
+  "../libop/hook/HookSelfInject.cpp"
   "../libop/window/WindowLayout.cpp"
   "../libop/input/mouse/CursorShape.cpp"
   # WinMouse/WinKeyboard 直接级单测（D2 空句柄防护等）；op_com 是 SHARED 只导出
@@ -309,7 +325,17 @@ target_sources(op_test PRIVATE "${PROJECT_SOURCE_DIR}/libop/net/VncAddr.cpp"
                                "${PROJECT_SOURCE_DIR}/libop/hook/FakeActiveRule.cpp"
                                # --device 解析：纯逻辑、无 onnxruntime 头依赖，
                                # 编一份进测试进程即可直接测（库里的同名符号不可见）。
-                               "${PROJECT_SOURCE_DIR}/libop/onnx/DmlDevice.cpp")
+                               "${PROJECT_SOURCE_DIR}/libop/onnx/DmlDevice.cpp"
+                               # VNC 纯函数族（2026-12-10，阶段三 #6）：端点解析 / 帧解码 /
+                               # 加密原语都不在 op_com 的导出面上，测试必须直连实现。
+                               # 注意 VncCodec.cpp 自带 inflate（不依赖 zlib.h），所以这份
+                               # 重复编译不需要额外 include 目录。
+                               "${PROJECT_SOURCE_DIR}/libop/net/vnc/VncBindSpec.cpp"
+                               # VncTransport.cpp 只为 ParseEndpoint（端点解析）而编：
+                               # VncBindSpec 依赖它把 URL 拆成语义化端点。
+                               "${PROJECT_SOURCE_DIR}/libop/net/vnc/VncTransport.cpp"
+                               "${PROJECT_SOURCE_DIR}/libop/net/vnc/VncCodec.cpp"
+                               "${PROJECT_SOURCE_DIR}/libop/net/vnc/VncCrypto.cpp")
 target_compile_definitions(op_test PRIVATE _UNICODE UNICODE _CMAKE_BUILD)
 if(DEFINED OP_ARCH_DEFINITION AND NOT OP_ARCH_DEFINITION STREQUAL "")
   target_compile_definitions(op_test PRIVATE "${OP_ARCH_DEFINITION}")
