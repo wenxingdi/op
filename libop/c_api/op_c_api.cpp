@@ -2200,6 +2200,64 @@ const wchar_t *OP_CALL OpFindStrEx2(op_handle handle, int x1, int y1, int x2, in
     }
 }
 
+// 【2026-12-09】FindStrWithFont 系：GDI 渲染字形找字。输出为 JSON（字段见 op_c_api.h）。
+static std::wstring fsf_result_json(long rc, long x, long y, const std::wstring &xs, const std::wstring &font,
+                                    long size, double sim) {
+    std::wstring j;
+    j.reserve(160 + xs.size());
+    j += L"{\"found\":";
+    j += (rc >= 0 ? L"true" : L"false");
+    j += L",\"ret\":";
+    j += std::to_wstring(rc);
+    j += L",\"x\":";
+    j += std::to_wstring(x);
+    j += L",\"y\":";
+    j += std::to_wstring(y);
+    j += L",\"hits\":";
+    long hits = 0;
+    for (const wchar_t c : xs)
+        if (c == L'|')
+            ++hits;
+    j += std::to_wstring(xs.empty() ? 0 : hits + 1);
+    j += L",\"xs\":\"";
+    j += xs;
+    j += L"\",\"font\":\"";
+    for (const wchar_t c : font) {
+        if (c == L'"' || c == L'\\')
+            j += L'\\';
+        j += c;
+    }
+    j += L"\",\"size\":";
+    j += std::to_wstring(size);
+    j += L",\"sim\":";
+    {
+        wchar_t buf[32];
+        swprintf_s(buf, L"%.3f", sim);
+        j += buf;
+    }
+    j += L"}";
+    return j;
+}
+
+const wchar_t *OP_CALL OpFindStrWithFont(op_handle handle, int x1, int y1, int x2, int y2, const wchar_t *text,
+                                         const wchar_t *font_name, int size, const wchar_t *color, double sim) {
+    return OpFindStrWithFontEx(handle, x1, y1, x2, y2, text, font_name, size, 400, 0, 1, color, sim);
+}
+
+const wchar_t *OP_CALL OpFindStrWithFontEx(op_handle handle, int x1, int y1, int x2, int y2, const wchar_t *text,
+                                           const wchar_t *font_name, int size, int weight, int italic,
+                                           int size_tolerance, const wchar_t *color, double sim) {
+    return call_json_string(handle, kJsonFailure, [&](op::Op &o, std::wstring &ret) {
+        long x = -1;
+        long y = -1;
+        long rc = -1;
+        std::wstring xs;
+        o.FindStrWithFontEx(x1, y1, x2, y2, safe_text(text), safe_text(font_name), size, weight, italic,
+                            size_tolerance, safe_text(color), sim, &x, &y, &rc, xs);
+        ret = fsf_result_json(rc, x, y, xs, safe_text(font_name), size, sim);
+    });
+}
+
 const wchar_t *OP_CALL OpOcrLastProfile(op_handle handle) {
     return call_string(handle, [](op::Op &op, std::wstring &ret) { op.OcrLastProfile(ret); });
 }

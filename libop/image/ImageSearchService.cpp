@@ -2908,4 +2908,316 @@ long ImageSearchService::find_str_mem(const std::wstring &handle, const std::wst
     return find_str_batch(json_targets, L"", sim, out_json);
 }
 
+// ============================================================================
+// 【2026-12-09 增强】FindStrWithFont：用 GDI 渲染字形替代人工取模
+// ============================================================================
+//
+// 复用点：二值化（str2pointbinaryfbk）、位图容器（ImageBin）、点阵编码（word1_t）。
+// 不复用点：bin_ocr 的 (h,w) 精确分组——渲染字形的像素尺寸受 hinting/DPI 影响，
+// 未必与屏幕字形逐像素同尺寸，故这里自带「多字号档 + 同尺寸组」的滑窗匹配器。
+//
+// 匹配准则与 bin_ocr 的模糊版完全一致（part_match 语义）：
+//   在候选矩形上逐位比对，错位像素数 <= (1-sim)*w*h 即算命中；
+//   命中后还要求右侧一列为背景（防"半个字"命中），与 bin_ocr 的 rs < h/2 判据相同。
+namespace {
+
+// GDI 渲染单个字形，返回裁剪到墨迹包围盒后的二值位图（1=前景）。
+// 成功返回 true 并填充 glyph；glyph_w/glyph_h 为包围盒尺寸。
+bool render_font_glyph(const std::wstring &ch, const std::wstring &font_name, int pixel_height, int weight,
+                       bool italic, ImageBin &glyph) {
+    glyph.clear();
+    if (ch.empty() || pixel_height <= 0 || font_name.empty())
+        return false;
+    // 字模 w/h 是 uint8，上限 255；超出直接拒绝（调用方会记日志）。
+    if (pixel_height > 240)
+        return false;
+
+    // 字符格：留足边距，避免斜体/下伸笔画被裁。宽度按"中文字宽≈字号、西文≈0.6"估，
+    // 多给 1 个 em 的余量，靠后面的墨迹包围盒裁剪收敛到真实字形。
+    const int cell_w = pixel_height * 2 + 8;
+    const int cell_h = pixel_height * 2 + 8;
+
+    BITMAPINFO bmi = {};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = cell_w;
+    bmi.bmiHeader.biHeight = -cell_h; // top-down，与 ImageBin 的 (y,x) 行序一致
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    void *bits = nullptr;
+    HBITMAP dib = ::CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!dib || !bits)
+        return false;
+    HDC dc = ::CreateCompatibleDC(nullptr);
+    if (!dc) {
+        ::DeleteObject(dib);
+        return false;
+    }
+    HGDIOBJ old_bmp = ::SelectObject(dc, dib);
+    HFONT font = ::CreateFontW(-pixel_height, 0, 0, 0, weight, italic ? TRUE : FALSE, FALSE, FALSE,
+                               DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+                               DEFAULT_PITCH | FF_DONTCARE, font_name.c_str());
+    if (!font) {
+        ::SelectObject(dc, old_bmp);
+        ::DeleteDC(dc);
+        ::DeleteObject(dib);
+        return false;
+    }
+    HGDIOBJ old_font = ::SelectObject(dc, font);
+
+    // 字体回退检测（2026-12-09）：CreateFontW 对不存在的字体名**不失败**，而是静默映射到
+    // 系统默认字体，导致 "随便写个不存在的字体名" 也能匹配上图里的字 —— 调用方无法区分
+    // "字体真的存在" 与 "回退到了默认字体"。这里用 GetTextFaceW 取 GDI 实际选中的字体名，
+    // 与请求名不区分大小写比对；不一致即判定为回退，直接拒绝（宁可返回"没找到"也不误报）。
+    {
+        wchar_t actual[LF_FACESIZE] = {0};
+        if (::GetTextFaceW(dc, LF_FACESIZE, actual) > 0) {
+            std::wstring a(actual), b(font_name);
+            std::transform(a.begin(), a.end(), a.begin(), ::towlower);
+            std::transform(b.begin(), b.end(), b.begin(), ::towlower);
+            if (a != b) {
+                ::SelectObject(dc, old_font);
+                ::DeleteObject(font);
+                ::SelectObject(dc, old_bmp);
+                ::DeleteDC(dc);
+                ::DeleteObject(dib);
+                return false;
+            }
+        }
+    }
+    // 纯黑底 + 纯白字：二值化阈值取"非零即前景"，与 ANTIALIASED_QUALITY 的灰度边缘兼容
+    // （抗锯齿像素 >0 即视为墨水，等价于把浅灰边缘也算进字形——与 bin_ocr 的 sim 容错配套）。
+    ::PatBlt(dc, 0, 0, cell_w, cell_h, BLACKNESS);
+    ::SetBkMode(dc, TRANSPARENT);
+    ::SetTextColor(dc, RGB(255, 255, 255));
+    ::TextOutW(dc, pixel_height / 2, pixel_height / 2, ch.c_str(), static_cast<int>(ch.size()));
+
+    // 拷贝出来做包围盒裁剪（必须在删除 DC 之前读 bits）。
+    std::vector<unsigned char> mask(static_cast<size_t>(cell_w) * static_cast<size_t>(cell_h), 0);
+    const auto *src = static_cast<const unsigned char *>(bits);
+    int min_x = cell_w, min_y = cell_h, max_x = -1, max_y = -1;
+    for (int y = 0; y < cell_h; ++y) {
+        const auto *row = src + static_cast<size_t>(y) * cell_w * 4;
+        for (int x = 0; x < cell_w; ++x) {
+            // BGR 任一分量非零即视为墨水（白色字 → 三分量都是 255）
+            const bool ink = row[x * 4] || row[x * 4 + 1] || row[x * 4 + 2];
+            if (ink) {
+                mask[static_cast<size_t>(y) * cell_w + x] = 1;
+                min_x = (std::min)(min_x, x);
+                max_x = (std::max)(max_x, x);
+                min_y = (std::min)(min_y, y);
+                max_y = (std::max)(max_y, y);
+            }
+        }
+    }
+
+    ::SelectObject(dc, old_font);
+    ::DeleteObject(font);
+    ::SelectObject(dc, old_bmp);
+    ::DeleteDC(dc);
+    ::DeleteObject(dib);
+
+    if (max_x < min_x || max_y < min_y)
+        return false; // 空格/不可见字符
+    const int gw = max_x - min_x + 1;
+    const int gh = max_y - min_y + 1;
+    if (gw <= 0 || gh <= 0 || gw > 255 || gh > 255)
+        return false;
+
+    glyph.create(gw, gh);
+    for (int y = 0; y < gh; ++y) {
+        auto *dst = glyph.ptr(y);
+        const auto *row = mask.data() + static_cast<size_t>(min_y + y) * cell_w + min_x;
+        for (int x = 0; x < gw; ++x)
+            dst[x] = row[x] ? static_cast<unsigned char>(WORD_COLOR) : static_cast<unsigned char>(WORD_BKCOLOR);
+    }
+    return true;
+}
+
+} // namespace
+
+// 渲染 text 的全部字符（每个字符在 size_tolerance 覆盖的字号档内各建一条），
+// 合成一份临时 Dictionary 参与匹配。返回建出的条目数。
+long ImageSearchService::build_font_dict(const std::wstring &text, const std::wstring &font_name, long size,
+                                         long weight, long italic, long size_tolerance, Dictionary &dict) {
+    dict.clear();
+    if (text.empty() || font_name.empty() || size <= 0)
+        return 0;
+
+    const long tol = (std::min)((std::max)(size_tolerance, 0L), 8L);
+    const int w = static_cast<int>((std::min)((std::max)(weight, 1L), 999L));
+    const bool ital = italic != 0;
+
+    for (const wchar_t ch : text) {
+        if (ch == L'\r' || ch == L'\n')
+            continue;
+        const std::wstring one(1, ch);
+        for (long d = -tol; d <= tol; ++d) {
+            const long h = size + d;
+            if (h <= 0 || h > 240)
+                continue;
+            ImageBin glyph;
+            if (!render_font_glyph(one, font_name, static_cast<int>(h), w, ital, glyph))
+                continue;
+            // 同一字符同一尺寸档只留一条：word1_t 的 operator== 按尺寸+点阵比较。
+            word1_t word;
+            rect_t rc(0, 0, glyph.width, glyph.height);
+            word.from_binary(glyph, rc);
+            if (word.info.bit_cnt == 0)
+                continue;
+            word.set_chars(one);
+            bool dup = false;
+            for (const auto &exist : dict.words) {
+                if (exist.info.w == word.info.w && exist.info.h == word.info.h &&
+                    exist.info.bit_cnt == word.info.bit_cnt && exist.data == word.data) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup)
+                dict.words.push_back(word);
+        }
+    }
+    // bin_ocr 依赖的排序：按 (h desc, w desc, bit_cnt asc)。这里保持一致，便于复用同一套
+    // 加速结构；也便于调试时对照。
+    std::sort(dict.words.begin(), dict.words.end(), [](const word1_t &a, const word1_t &b) {
+        if (a.info.h != b.info.h)
+            return a.info.h > b.info.h;
+        if (a.info.w != b.info.w)
+            return a.info.w > b.info.w;
+        return a.info.bit_cnt < b.info.bit_cnt;
+    });
+    return static_cast<long>(dict.words.size());
+}
+
+// 在 _binary 上滑窗匹配 dict，命中写入 ps（与 bin_ocr 的输出结构一致）。
+long ImageSearchService::match_font_dict(const Dictionary &dict, double sim, std::map<point_t, ocr_rec_t> &ps) {
+    ps.clear();
+    if (dict.words.empty() || _binary.empty())
+        return 0;
+
+    // 尺寸组：(h,w) 相同的条目连续存放（build_font_dict 已排序）
+    struct word_group {
+        int h, w;
+        size_t begin, end;
+    };
+    std::vector<word_group> groups;
+    for (size_t i = 0; i < dict.words.size();) {
+        size_t j = i + 1;
+        while (j < dict.words.size() && dict.words[j].info.h == dict.words[i].info.h &&
+               dict.words[j].info.w == dict.words[i].info.w)
+            ++j;
+        groups.push_back({dict.words[i].info.h, dict.words[i].info.w, i, j});
+        i = j;
+    }
+
+    const int bw = _binary.width;
+    const int bh = _binary.height;
+    auto hit_rect = [&](int x, int y, const word_group &g, const word1_t &word) -> bool {
+        rect_t crc(x, y, x + g.w, y + g.h);
+        if (crc.x2 > bw || crc.y2 > bh)
+            return false;
+        const int error_tolerance = static_cast<int>((1.0 - sim) * g.w * g.h);
+        int err = 0;
+        int idx = 0;
+        for (int cx = crc.x1; cx < crc.x2; ++cx) {
+            for (int cy = crc.y1; cy < crc.y2; ++cy) {
+                const int want = GET_BIT(word.data[idx / 8], idx & 7);
+                if ((_binary.at(cy, cx) != 0 ? 1 : 0) != want && ++err > error_tolerance)
+                    return false;
+                ++idx;
+            }
+        }
+        // 右侧一列须为背景（防"半个字"命中），阈值与 bin_ocr 的 rs < h/2 一致。
+        if (crc.x2 < bw) {
+            int rs = 0;
+            for (int cy = crc.y1; cy < crc.y2; ++cy)
+                rs += (_binary.at(cy, crc.x2) != 0) ? 1 : 0;
+            if (rs >= g.h / 2)
+                return false;
+        }
+        return true;
+    };
+
+    long hits = 0;
+    for (int y = 0; y + 1 <= bh; ++y) {
+        for (int x = 0; x + 1 <= bw; ++x) {
+            for (const auto &g : groups) {
+                if (y + g.h > bh || x + g.w > bw)
+                    continue;
+                bool matched = false;
+                for (size_t k = g.begin; k < g.end; ++k) {
+                    const auto &word = dict.words[k];
+                    if (!hit_rect(x, y, g, word))
+                        continue;
+                    ocr_rec_t rec;
+                    rec.left_top = point_t(x, y);
+                    rec.right_bottom = point_t(x + g.w, y + g.h);
+                    rec.text = word.info.name;
+                    rec.confidence = 1.0f;
+                    ps[point_t(x, y)] = rec;
+                    matched = true;
+                    ++hits;
+                    break;
+                }
+                if (matched)
+                    break; // 同一位置只保留最大尺寸档的命中（组按 h desc 排列）
+            }
+        }
+    }
+    return hits;
+}
+
+void ImageSearchService::FindStrWithFont(const std::wstring &text, const std::wstring &font_name, long size,
+                                         long weight, long italic, long size_tolerance, const std::wstring &color,
+                                         double sim, long &retx, long &rety, long &ret, std::wstring &ret_xs) {
+    retx = rety = -1;
+    ret = -1;
+    ret_xs.clear();
+
+    Dictionary dict;
+    if (build_font_dict(text, font_name, size, weight, italic, size_tolerance, dict) == 0) {
+        setlog(L"FindStrWithFont: no glyph rendered (font='%s' size=%ld weight=%ld italic=%ld); "
+               L"check font name / size (1..240) / non-blank text",
+               font_name.c_str(), size, weight, italic);
+        return;
+    }
+
+    // sim 归一化与 FindStr 家族一致：<0 或 >1 回退 0.7（normalize_similarity 同语义）。
+    if (sim < 0.0 || sim > 1.0)
+        sim = 0.7;
+
+    str2pointbinaryfbk(color, sim);
+    if (_binary.empty())
+        return;
+
+    std::map<point_t, ocr_rec_t> ps;
+    if (match_font_dict(dict, sim, ps) == 0)
+        return;
+
+    // 命中排序：先按 y（行），再按 x（列）——与人工阅读顺序一致，
+    // 这样 ret=0 通常就是这段文字的第一个字符。
+    std::vector<const ocr_rec_t *> ordered;
+    ordered.reserve(ps.size());
+    for (const auto &kv : ps)
+        ordered.push_back(&kv.second);
+    std::sort(ordered.begin(), ordered.end(), [](const ocr_rec_t *a, const ocr_rec_t *b) {
+        if (a->left_top.y != b->left_top.y)
+            return a->left_top.y < b->left_top.y;
+        return a->left_top.x < b->left_top.x;
+    });
+
+    ret = 0;
+    retx = ordered[0]->left_top.x;
+    rety = ordered[0]->left_top.y;
+    for (size_t i = 0; i < ordered.size(); ++i) {
+        if (i)
+            ret_xs += L"|";
+        ret_xs += std::to_wstring(ordered[i]->left_top.x);
+        ret_xs += L",";
+        ret_xs += std::to_wstring(ordered[i]->left_top.y);
+    }
+}
+
 } // namespace op::image

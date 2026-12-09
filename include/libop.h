@@ -1350,6 +1350,38 @@ class OP_API Op {
     // 【P3 2026-11-21】上一次 OCR 的分项耗时（det/cls/rec 分别计时），JSON 输出。
     // 不触发新的 OCR。valid=false = 还没跑过 OCR 或引擎不支持。
     void OcrLastProfile(_Out_ std::wstring &ret_json);
+    // ============================================================================
+    // 【2026-12-09 增强】FindStrWithFont：免建字库的"按字体找字"
+    // ============================================================================
+    // 用 GDI 把 text 里每个字符按 font_name/size 渲染成二值点阵，临时组成字库，
+    // 再在截图区域上做字库匹配，找到 text 在屏幕上的位置。适合"知道字体却懒得取模"的场景。
+    //
+    // 参数：
+    //   x1,y1,x2,y2  搜索区域（屏幕坐标，与 FindStr 同语义，支持负宽/负高方向）
+    //   text         要找的字符串（支持 UTF-16；多个字符会逐字建条）
+    //   font_name    字体名，如 L"宋体" / L"Microsoft YaHei" / L"Arial"
+    //   size         字号（像素高度，CreateFont 的 nHeight 取负值 → 字符格高度）
+    //   color        颜色描述，与 FindStr 的 color 同语义（"" = 不按颜色过滤）
+    //   sim          相似度 0~1（<0 或 >1 回退 0.7），按位误差容限 = (1-sim)*w*h
+    //   粗体/斜体 由 weight/italic 控制（weight 400=常规 700=粗体）
+    // 返回：retx/rety = 命中左上角（屏幕坐标）；ret = 命中序号（0=第一个字符位置，
+    //       -1=未找到）；ret_xs 返回**每一个字符**的命中坐标 "cx,cy|..."（便于逐字点验）。
+    //
+    // ⚠️ 已知约束（实测结论，使用时务必知悉）：
+    //   1. 匹配是**像素级点阵比对**，对 DPI 缩放/子像素抗锯齿/半透明合成敏感。
+    //      同机同事的窗口最稳；跨 DPI 屏或 ClearType 渲染需调大 sim 容忍误差。
+    //   2. 字号以**字符实际像素高为准**，不是磅值。若屏幕字高非整数，请用
+    //      size_tolerance 允许 ±N 像素的高度档（默认 1，即试 size-1/size/size+1）。
+    //   3. 颜色过滤生效于二值化阶段，与 FindStr 完全一致（同样受 _binary_preprocess 影响）。
+    void FindStrWithFont(_In_ long x1, _In_ long y1, _In_ long x2, _In_ long y2, _In_ const wchar_t *text,
+                         _In_ const wchar_t *font_name, _In_ long size, _In_ const wchar_t *color, _In_ double sim,
+                         _Out_ long *retx, _Out_ long *rety, _Out_ long *ret, _Out_ std::wstring &ret_xs);
+    // FindStrWithFont 的可选参数版：weight=400(常规)/700(粗体)，italic=0/1，
+    // size_tolerance=字号像素高度容差档数（0=只试精确 size，1=±1，2=±2…上限 8）。
+    void FindStrWithFontEx(_In_ long x1, _In_ long y1, _In_ long x2, _In_ long y2, _In_ const wchar_t *text,
+                           _In_ const wchar_t *font_name, _In_ long size, _In_ long weight, _In_ long italic,
+                           _In_ long size_tolerance, _In_ const wchar_t *color, _In_ double sim, _Out_ long *retx,
+                           _Out_ long *rety, _Out_ long *ret, _Out_ std::wstring &ret_xs);
     // 识别屏幕范围(x1,y1,x2,y2)内的字符串，无需指定颜色。
     // ⚠️ 并非"自动二值化"：免字库时原图 BGRA 直喂 ONNX 引擎（引擎自带预处理，二值化反而可能丢信息）；
     // 已装载字库时按空颜色串二值化 + 字库匹配（≈无颜色筛选）。要按颜色二值化请用 OcrAutoColor 系。

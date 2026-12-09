@@ -678,6 +678,34 @@ OP_C_API const wchar_t *OP_CALL OpFindStrBatch(op_handle handle, int x1, int y1,
 OP_C_API const wchar_t *OP_CALL OpFindStrEx2(op_handle handle, int x1, int y1, int x2, int y2,
                                              const wchar_t *pattern, const wchar_t *color, double sim,
                                              int flags);
+/* 【2026-12-09】FindStrWithFont：按字体渲染字形找字，免人工取模。
+ * 用 GDI 把 text 里每个字符按 font_name/size 渲染成二值点阵，临时组字库后在区域内匹配。
+ * 参数：
+ *   text        要找的字符串（UTF-16）
+ *   font_name   字体名，如 L"宋体" / L"Microsoft YaHei"
+ *   size        字号 = 字符像素高度（1~240）；不是磅值
+ *   weight      400=常规, 700=粗体
+ *   italic      0=正体, 1=斜体
+ *   size_tolerance 字号容差档数（0=只试精确 size，1=±1 像素，上限 8）
+ *   color       颜色描述，与 OpFindStr 的 color 同语义（"" = 不按颜色过滤）
+ *   sim         相似度 0~1（<0 或 >1 回退 0.7）
+ * 返回 JSON：
+ *   {"found":true,"ret":0,"x":120,"y":340,"hits":3,"xs":"120,340|138,340|156,340","glyphs":3,
+ *    "font":"宋体","size":16,"sim":0.7}
+ *   ret = 命中序号（按 y 再按 x 排序，-1=未找到）；xs = 每个命中字符的左上角坐标。
+ * 失败（字体名不存在/字号越界/文本为空）返回 found=false 且 glyphs=0。
+ * ⚠ 匹配是像素级点阵比对：对 DPI 缩放 / ClearType 子像素渲染敏感。
+ *   同机同事窗口最稳；跨 DPI 请调大 sim 或 size_tolerance。
+ */
+OP_C_API const wchar_t *OP_CALL OpFindStrWithFont(op_handle handle, int x1, int y1, int x2, int y2,
+                                                  const wchar_t *text, const wchar_t *font_name, int size,
+                                                  const wchar_t *color, double sim);
+/* 同 OpFindStrWithFont，但可指定字重/斜体/字号容差。
+ * weight=400(常规)/700(粗体)，italic=0/1，size_tolerance=0..8 */
+OP_C_API const wchar_t *OP_CALL OpFindStrWithFontEx(op_handle handle, int x1, int y1, int x2, int y2,
+                                                    const wchar_t *text, const wchar_t *font_name, int size,
+                                                    int weight, int italic, int size_tolerance,
+                                                    const wchar_t *color, double sim);
 /* 【P3 2026-11-21】上一次 OCR 的分项耗时自省。返回 JSON：
  *   {"valid":true,"total_ms":139.7,"pre_ms":6.3,"det_ms":41.2,"cls_ms":2.1,
  *    "rec_ms":88.4,"post_ms":1.7,"boxes":14,"lines":14,"chars":142,

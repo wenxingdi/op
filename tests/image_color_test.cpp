@@ -3396,3 +3396,181 @@ TEST(ImageColorTest, GetAveRGBCApiExportsAreUsable) {
     OpDestroy(h);
     (void)ret;
 }
+
+// ---- FindStrWithFont：按字体渲染字形找字（2026-12-09）----
+
+namespace {
+// 用 GDI 把文字画到 32 位 top-down DIB，再把像素**封装成自洽的 32bpp BMP 文件流**写回 bmp。
+// 返回画出的文字包围盒（左,上,右,下）；失败返回全 0。
+// 为什么必须封 BMP：SetDisplayInput 的 "mem:" 通路要求首地址是完整 BMP（bfType=0x4d42 等），
+// 直接喂裸 BGRA 像素会被 read_bmp_image 判非法而静默失败（2026-12-09 首跑即踩）。
+// 这是**真闭环**：屏幕内容由系统字体渲染器产出，与 FindStrWithFont 内部渲染字形
+// 走同一套 GDI 路径，但字号/位置由本函数独立决定——因此不会"自己匹配自己"的假阳性。
+RECT RenderTextToPixels(vector<uchar> &bmp, int width, int height, const wchar_t *text, const wchar_t *font_name,
+                        int font_height, int at_x, int at_y, int weight = 400) {
+    RECT empty = {0, 0, 0, 0};
+    std::vector<uchar> canvas(static_cast<size_t>(width) * height * 4, 0);
+    for (size_t i = 0; i < canvas.size(); i += 4) {
+        canvas[i + 0] = 0xFF; // B
+        canvas[i + 1] = 0xFF; // G
+        canvas[i + 2] = 0xFF; // R
+        canvas[i + 3] = 0xFF; // A
+    }
+
+    BITMAPINFO bmi = {};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = width;
+    bmi.bmiHeader.biHeight = -height;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    void *bits = nullptr;
+    HBITMAP dib = ::CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!dib || !bits)
+        return empty;
+    // 关键：CreateDIBSection(nullptr, ...) 给的位图与任何 DC 的格式都不兼容，
+    // 之后 DrawTextW 到兼容 DC 里画不出来（像素全 0）。必须用屏幕 DC 建 DIB。
+    HDC screen_dc = ::GetDC(nullptr);
+    HDC dc = ::CreateCompatibleDC(screen_dc);
+    if (screen_dc)
+        ::ReleaseDC(nullptr, screen_dc);
+    if (!dc) {
+        ::DeleteObject(dib);
+        return empty;
+    }
+    HGDIOBJ old_bmp = ::SelectObject(dc, dib);
+    // 先铺白底——DIB 初始内容未定义，不铺底会把未初始化内存当背景（实测全 0 = 黑底）。
+    RECT full = {0, 0, width, height};
+    ::FillRect(dc, &full, static_cast<HBRUSH>(::GetStockObject(WHITE_BRUSH)));
+    HFONT font = ::CreateFontW(-font_height, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS,
+                               CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, font_name);
+    HGDIOBJ old_font = ::SelectObject(dc, font);
+    ::SetBkMode(dc, TRANSPARENT);
+    ::SetTextColor(dc, RGB(0, 0, 0)); // 白底黑字（与真实界面常见的"深字浅底"一致）
+    RECT measure = {0, 0, 0, 0};
+    ::DrawTextW(dc, text, -1, &measure, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+    RECT text_rc = {at_x, at_y, at_x + (measure.right - measure.left), at_y + (measure.bottom - measure.top)};
+    ::DrawTextW(dc, text, -1, &text_rc, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
+
+    const auto *src = static_cast<const unsigned char *>(bits);
+    memcpy(canvas.data(), src, canvas.size());
+
+    ::SelectObject(dc, old_font);
+    ::DeleteObject(font);
+    ::SelectObject(dc, old_bmp);
+    ::DeleteDC(dc);
+    ::DeleteObject(dib);
+
+    bmp = BuildBmp32TopDown(width, height, canvas);
+    return text_rc;
+}
+
+// 白底黑字 → 用于 FindStrWithFont 的颜色串（"000000" 即黑色前景）。
+struct FontDisplay {
+    vector<uchar> bmp; // 自洽的 32bpp BMP 文件流，首地址即 SetDisplayInput 的 mem: 入参
+    wstring mode;
+
+    void Prepare(int width, int height, const wchar_t *text, const wchar_t *font_name, int font_height, int at_x,
+                 int at_y) {
+        RenderTextToPixels(bmp, width, height, text, font_name, font_height, at_x, at_y);
+        mode = L"mem:" + PtrToWString(bmp.data());
+    }
+};
+} // namespace
+
+// 端到端：屏幕上画一段文字，FindStrWithFont 必须找到它，且坐标落在真实文字框内。
+TEST(ImageColorTest, FindStrWithFontFindsRenderedText) {
+    op::Op op;
+    long ret = 0;
+    FontDisplay d;
+    d.Prepare(240, 80, L"AB", L"宋体", 20, 40, 30);
+    op.SetDisplayInput(d.mode.c_str(), &ret);
+    ASSERT_EQ(ret, 1);
+
+    long x = -1, y = -1, hit = -1;
+    wstring xs;
+    op.FindStrWithFont(0, 0, 240, 80, L"AB", L"宋体", 20, L"000000", 0.7, &x, &y, &hit, xs);
+    ASSERT_GE(hit, 0) << "FindStrWithFont 没找到自己刚渲染的字";
+    EXPECT_GE(x, 30) << "命中点必须落在文字左侧留白之后";
+    EXPECT_LT(x, 60) << "命中点不能偏出文字框右侧太多";
+    EXPECT_GE(y, 20);
+    EXPECT_LT(y, 45);
+    EXPECT_FALSE(xs.empty());
+}
+
+// 反向验证：区域里没有该文字时必须 -1（防"恒真"）。
+TEST(ImageColorTest, FindStrWithFontFailsLoudlyOnBlankArea) {
+    op::Op op;
+    long ret = 0;
+    FontDisplay d;
+    d.Prepare(240, 80, L"AB", L"宋体", 20, 40, 30);
+    op.SetDisplayInput(d.mode.c_str(), &ret);
+    ASSERT_EQ(ret, 1);
+
+    // 找一个字面上完全不同的字符（"W" 不在图里）
+    long x = -1, y = -1, hit = -1;
+    wstring xs;
+    op.FindStrWithFont(0, 0, 240, 80, L"W", L"宋体", 20, L"000000", 0.9, &x, &y, &hit, xs);
+    EXPECT_EQ(hit, -1) << "空白处不应命中";
+    EXPECT_EQ(x, -1);
+    EXPECT_TRUE(xs.empty());
+}
+
+// 反向验证：字体名不存在时不能崩、必须 found=false（返回 ret=-1）。
+TEST(ImageColorTest, FindStrWithFontInvalidFontReturnsNotFound) {
+    op::Op op;
+    long ret = 0;
+    FontDisplay d;
+    d.Prepare(120, 60, L"A", L"宋体", 16, 20, 20);
+    op.SetDisplayInput(d.mode.c_str(), &ret);
+    ASSERT_EQ(ret, 1);
+
+    long x = -1, y = -1, hit = -1;
+    wstring xs;
+    op.FindStrWithFont(0, 0, 120, 60, L"A", L"__NoSuchFont__ZZZ", 16, L"000000", 0.7, &x, &y, &hit, xs);
+    EXPECT_EQ(hit, -1) << "字体不存在应静默返回未找到，而不是崩溃";
+}
+
+// 反向验证：字号越界（0 / 负 / 超大）必须被拒绝，不能越界写。
+TEST(ImageColorTest, FindStrWithFontRejectsOutOfRangeSize) {
+    op::Op op;
+    long ret = 0;
+    FontDisplay d;
+    d.Prepare(120, 60, L"A", L"宋体", 16, 20, 20);
+    op.SetDisplayInput(d.mode.c_str(), &ret);
+    ASSERT_EQ(ret, 1);
+
+    for (long bad_size : {0L, -5L, 500L}) {
+        long x = 123, y = 456, hit = 7;
+        wstring xs;
+        op.FindStrWithFont(0, 0, 120, 60, L"A", L"宋体", bad_size, L"000000", 0.7, &x, &y, &hit, xs);
+        EXPECT_EQ(hit, -1) << "size=" << bad_size << " 必须被拒绝";
+        EXPECT_EQ(x, -1);
+        EXPECT_TRUE(xs.empty());
+    }
+}
+
+// C API 端到端：裸名可调，且输出 JSON 可解析出 found/x/y。
+TEST(ImageColorTest, FindStrWithFontCApiReturnsJson) {
+    CApiHandle api;
+    ASSERT_NE(api.handle, nullptr);
+
+    static vector<uchar> owner;
+    owner.clear();
+    RenderTextToPixels(owner, 200, 70, L"OK", L"宋体", 18, 30, 20); // 产出已封装好的 BMP 文件流
+    const wstring mode = L"mem:" + PtrToWString(owner.data());
+    EXPECT_EQ(OpSetDisplayInput(api.handle, mode.c_str()), 1);
+
+    const wchar_t *json = OpFindStrWithFont(api.handle, 0, 0, 200, 70, L"OK", L"宋体", 18, L"000000", 0.7);
+    ASSERT_NE(json, nullptr);
+    const wstring s(json);
+    EXPECT_NE(s.find(L"\"found\":true"), wstring::npos) << "JSON 应为 found=true: " << s.c_str();
+    EXPECT_NE(s.find(L"\"x\":"), wstring::npos);
+    EXPECT_NE(s.find(L"\"xs\":\""), wstring::npos);
+
+    // 非法入参：字体名不存在 → found=false（不是 nullptr，仍是合法 JSON）
+    const wchar_t *bad = OpFindStrWithFont(api.handle, 0, 0, 200, 70, L"OK", L"__Nope__", 18, L"000000", 0.7);
+    ASSERT_NE(bad, nullptr);
+    EXPECT_NE(wstring(bad).find(L"\"found\":false"), wstring::npos);
+}

@@ -546,6 +546,16 @@ interface IOpAutomation : IDispatch
 	[id(570)] HRESULT GetAveHSV([in] LONG x1, [in] LONG y1, [in] LONG x2, [in] LONG y2, [out, retval] BSTR* retstr);
 	[id(571)] HRESULT GetCursorSpot([out, retval] BSTR* retstr);
 
+	// ---- FindStrWithFont：按字体渲染字形找字（2026-12-09，id 572-573）----
+	// 用 GDI 把 text 的每个字符按 font_name/size 渲染成二值点阵，临时组字库后在区域内匹配，
+	// 省去人工取模。size 是**字符像素高度**（1~240），不是磅值。
+	// 输出 JSON：{"found","ret","x","y","hits","xs","font","size","sim"}；
+	// ret = 命中序号（按 y 再按 x 排序，-1=未找到），xs = "cx,cy|..." 逐字左上角。
+	// ⚠ 像素级点阵比对，对 DPI 缩放 / ClearType 敏感；跨 DPI 请调大 sim 或 size_tolerance。
+	[id(572)] HRESULT FindStrWithFont([in] LONG x1, [in] LONG y1, [in] LONG x2, [in] LONG y2, [in] BSTR text, [in] BSTR font_name, [in] LONG size, [in] BSTR color, [in] DOUBLE sim, [out, retval] BSTR* retstr);
+	// 同 FindStrWithFont，另可指定字重/斜体/字号容差。weight=400/700，italic=0/1，size_tolerance=0~8。
+	[id(573)] HRESULT FindStrWithFontEx([in] LONG x1, [in] LONG y1, [in] LONG x2, [in] LONG y2, [in] BSTR text, [in] BSTR font_name, [in] LONG size, [in] LONG weight, [in] LONG italic, [in] LONG size_tolerance, [in] BSTR color, [in] DOUBLE sim, [out, retval] BSTR* retstr);
+
 	// ---- 颜色转换 / 坐标过滤 / 哈希增强（2026-11-22，id 507-518）----
 	// 颜色串格式："RRGGBB"/"AARRGGBB"（可带 #/0x 前缀），6 位输入 alpha=255。
 	[id(507)] HRESULT ExcludePos([in] BSTR all_pos, [in] LONG type, [in] BSTR exclude_rects, [out] BSTR* retstr, [out, retval] LONG* ret);

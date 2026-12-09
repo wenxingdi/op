@@ -3119,6 +3119,36 @@ STDMETHODIMP OpAutomation::GetCursorSpot(BSTR *retstr) {
     return CopyOutBstr(retstr, ok == 1 ? s : wstring());
 }
 
+// ===== FindStrWithFont：按字体渲染字形找字（2026-12-09，id 572-573）=====
+STDMETHODIMP OpAutomation::FindStrWithFont(LONG x1, LONG y1, LONG x2, LONG y2, BSTR text, BSTR font_name, LONG size,
+                                           BSTR color, DOUBLE sim, BSTR *retstr) {
+    return FindStrWithFontEx(x1, y1, x2, y2, text, font_name, size, 400, 0, 1, color, sim, retstr);
+}
+
+STDMETHODIMP OpAutomation::FindStrWithFontEx(LONG x1, LONG y1, LONG x2, LONG y2, BSTR text, BSTR font_name, LONG size,
+                                             LONG weight, LONG italic, LONG size_tolerance, BSTR color, DOUBLE sim,
+                                             BSTR *retstr) {
+    long x = -1;
+    long y = -1;
+    long rc = -1;
+    wstring xs;
+    obj.FindStrWithFontEx(x1, y1, x2, y2, text, font_name, size, weight, italic, size_tolerance, color, sim, &x, &y,
+                          &rc, xs);
+    // 输出与本机 C API 的 OpFindStrWithFont 同构（便于两种调用方共用解析代码）。
+    wstring j = L"{\"found\":";
+    j += (rc >= 0 ? L"true" : L"false");
+    j += L",\"ret\":";
+    j += std::to_wstring(rc);
+    j += L",\"x\":";
+    j += std::to_wstring(x);
+    j += L",\"y\":";
+    j += std::to_wstring(y);
+    j += L",\"xs\":\"";
+    j += xs;
+    j += L"\"}";
+    return CopyOutBstr(retstr, j);
+}
+
 // ===== 颜色转换 / 坐标过滤 / 哈希增强（2026-11-22，id 507-518）=====
 STDMETHODIMP OpAutomation::ExcludePos(BSTR all_pos, LONG type, BSTR exclude_rects, BSTR *retstr, LONG *ret) {
     wstring s;

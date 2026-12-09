@@ -199,7 +199,19 @@ class ImageSearchService : public ImageSearchAlgorithms {
     long find_str_ex2(const std::wstring &pattern, long flags, const wstring &color, double sim,
                       std::wstring &out_json);
 
+    // 【2026-12-09】FindStrWithFont：GDI 渲染字形建临时字库，再在截图上滑窗匹配。
+    // 不入全局字库槽、不改任何持久状态，纯一次性查询。
+    void FindStrWithFont(const std::wstring &text, const std::wstring &font_name, long size, long weight,
+                         long italic, long size_tolerance, const std::wstring &color, double sim, long &retx,
+                         long &rety, long &ret, std::wstring &ret_xs);
+
   private:
+    // 把 text 的各字符按 size±size_tolerance 渲染成字模，装入 dict；返回条目数。
+    long build_font_dict(const std::wstring &text, const std::wstring &font_name, long size, long weight,
+                         long italic, long size_tolerance, Dictionary &dict);
+    // 在 _binary 上滑窗匹配 dict（bin_ocr 的模糊版语义），命中写入 ps；返回命中数。
+    long match_font_dict(const Dictionary &dict, double sim, std::map<point_t, ocr_rec_t> &ps);
+
     // P1 共用：抓取全图 OCR 行（含逐字）并做匹配。targets 已校验合法。
     long match_targets(const std::vector<op::str_match::Target> &targets, const wstring &color, double sim,
                        std::wstring &out_json);

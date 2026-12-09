@@ -600,6 +600,34 @@ long op::Op::FindStrEx2(long x1, long y1, long x2, long y2, const wchar_t *patte
     return rc;
 }
 
+// 【2026-12-09】FindStrWithFont：用 GDI 渲染字形替代人工取模。
+// 与 FindStr 家族共享截图区域与坐标偏移语义（with_captured_region 负责 _x1/_y1/_dx/_dy）。
+void op::Op::FindStrWithFont(long x1, long y1, long x2, long y2, const wchar_t *text, const wchar_t *font_name,
+                             long size, const wchar_t *color, double sim, long *retx, long *rety, long *ret,
+                             std::wstring &ret_xs) {
+    FindStrWithFontEx(x1, y1, x2, y2, text, font_name, size, 400, 0, 1, color, sim, retx, rety, ret, ret_xs);
+}
+
+void op::Op::FindStrWithFontEx(long x1, long y1, long x2, long y2, const wchar_t *text, const wchar_t *font_name,
+                               long size, long weight, long italic, long size_tolerance, const wchar_t *color,
+                               double sim, long *retx, long *rety, long *ret, std::wstring &ret_xs) {
+    long x = -1;
+    long y = -1;
+    long hit = -1;
+    std::wstring xs;
+    const std::wstring text_str = text ? text : L"";
+    const std::wstring font_str = font_name ? font_name : L"";
+    const std::wstring color_text = color ? color : L"";
+    internal::with_captured_region(m_context.get(), x1, y1, x2, y2, [&]() {
+        m_context->image_proc.FindStrWithFont(text_str, font_str, size, weight, italic, size_tolerance, color_text,
+                                              sim, x, y, hit, xs);
+    });
+    internal::set_result(retx, x);
+    internal::set_result(rety, y);
+    internal::set_result(ret, hit);
+    ret_xs = xs;
+}
+
 // P3（2026-11-21）上一次 OCR 的分项耗时。不截图、不触发 OCR：纯读取。
 void op::Op::OcrLastProfile(std::wstring &ret_json) {
     wstring json;
