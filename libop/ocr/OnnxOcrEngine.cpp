@@ -6,6 +6,7 @@
 #include "ocr_models.h"
 #include "../base/Utils.h"
 #include "../algorithm/MiniImage.h"
+#include "../onnx/DmlEp.h"
 #include <onnxruntime_cxx_api.h>
 #include <windows.h>
 #include <memory>
@@ -472,6 +473,8 @@ public:
     std::vector<uint8_t> m_mask;               // 类别白名单（尺寸=keys+1；空=全放行）
     float oscale = 2.0f;                       // entry upscale factor for low-res small text (<=1 disables)
     bool cls_on = false;                       // --cls= 0/180 orientation fix (default: off, speed first)
+    op::onnx::DeviceSelection device;          // --device=N/cpu（DirectML EP，2026-12-09）
+    bool dml_active = false;                   // 会话真的建在 DML 上（append 成功且会话未回退）
     bool ok = false;
 
     // P3 profile (2026-11-21): per-section timings of the last OCR call.
@@ -882,6 +885,16 @@ int OnnxOcrEngine::init(const std::wstring &engine, const std::wstring &dllName,
         } else if (a.rfind("--cls=", 0) == 0) {
             m_impl->cls_on = atoi(a.c_str() + 6) != 0;
             cls_set = true;
+        } else {
+            bool device_valid = true;
+            if (op::onnx::ParseDeviceArg(a, m_impl->device, &device_valid)) {
+                if (!device_valid) {
+                    // 非法值必须硬失败：静默回 CPU 会让用户以为 GPU 已启用，
+                    // 而性能没提升时根本查不到原因。
+                    cout << "OnnxOcrEngine: invalid device argument: " << a << endl;
+                    return -1;
+                }
+            }
         }
     }
     // CLS 默认关闭：0/180 度翻转检测额外一次批量推理，实测约 2ms；
@@ -895,6 +908,21 @@ int OnnxOcrEngine::init(const std::wstring &engine, const std::wstring &dllName,
         unsigned hw = std::thread::hardware_concurrency();
         int def = (hw == 0) ? 4 : int(std::min<unsigned>(4u, hw));
         m_impl->sopts.SetIntraOpNumThreads(def);
+    }
+
+    // DirectML EP（2026-12-09，阶段一 #3）：只在 --device=N 时追加。
+    // 失败一律回退 CPU 并打日志，绝不因此让 SetOcrEngine 返回失败 ——
+    // DML 依赖同版本 DML 版 onnxruntime.dll + DirectML.dll，缺失是部署常见态，
+    // 让它把 OCR 整体搞挂的代价远大于"没加速"。
+    if (m_impl->device.kind == op::onnx::DeviceKind::Dml) {
+        std::string detail;
+        const op::onnx::DmlApplyStatus st = op::onnx::TryAppendDml(m_impl->sopts, m_impl->device.adapter, &detail);
+        m_impl->dml_active = st == op::onnx::DmlApplyStatus::Applied;
+        cout << "OnnxOcrEngine: DirectML device=" << m_impl->device.adapter
+             << " -> " << op::onnx::DescribeDmlStatus(st);
+        if (!detail.empty())
+            cout << " (" << detail << ")";
+        cout << (m_impl->dml_active ? "" : ", falling back to CPU") << endl;
     }
     return m_impl->load() ? 0 : -1;
 }

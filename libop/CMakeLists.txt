@@ -292,6 +292,16 @@ if(OP_HAS_ONNX)
   list(APPEND OP_YOLO_SOURCES "yolo/OnnxYoloEngine.cpp")
 endif()
 
+set(OP_ONNX_SOURCES
+  # --device 参数解析（2026-12-09）：无 onnxruntime 头依赖，任何架构都编，
+  # 这样单测可以在无 ORT 的 x86 / 缺 DML 运行库的本机上验证判据。
+  "onnx/DmlDevice.cpp"
+)
+if(OP_HAS_ONNX)
+  # DirectML EP 共用追加器：必须带 ORT 头，只在有 ORT 的架构编。
+  list(APPEND OP_ONNX_SOURCES "onnx/DmlEp.cpp")
+endif()
+
 set(OP_MEMORY_SOURCES
   "memory/DiaGuids.cpp"
   "memory/ProcessMemory.cpp"
@@ -356,6 +366,7 @@ set(OP_LIBOP_SOURCES
   ${OP_NETWORK_SOURCES}
   ${OP_OCR_SOURCES}
   ${OP_YOLO_SOURCES}
+  ${OP_ONNX_SOURCES}
   ${OP_MEMORY_SOURCES}
   ${OP_IPC_SOURCES}
   ${OP_JSON_SOURCES}

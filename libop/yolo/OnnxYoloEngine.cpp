@@ -6,6 +6,7 @@
 #include "yolo_models.h"
 #include "../base/Utils.h"
 #include "../algorithm/MiniImage.h"
+#include "../onnx/DmlEp.h"
 #include <onnxruntime_cxx_api.h>
 #include <windows.h>
 #include <array>
@@ -113,20 +114,6 @@ float iou_of(const Cand &a, const Cand &b) {
     float area_b = (b.x2 - b.x1) * (b.y2 - b.y1);
     float uni = area_a + area_b - inter;
     return uni > 0.0f ? inter / uni : 0.0f;
-}
-
-using DmlAppendFn = OrtStatus *(ORT_API_CALL *)(OrtSessionOptions *, int);
-
-// DML provider 内部若触发 SEH（如驱动/运行时异常），必须在这里截住，
-// 不能让它穿透到 C API 边界导致整个 SetYoloEngine 静默失败。
-OrtStatus *call_dml_append_seh(DmlAppendFn fn, OrtSessionOptions *options, int device, DWORD *seh_code) {
-    *seh_code = 0;
-    __try {
-        return fn(options, device);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        *seh_code = GetExceptionCode();
-        return nullptr;
-    }
 }
 
 // ---- 张量布局判定（Pose/Obb/Segment 共用）----
@@ -301,44 +288,20 @@ class OnnxYoloEngine::Impl {
     }
 
     // 通过 OrtDmlApi（GetExecutionProviderApi）追加，不链 DML 导入库。
-    // 注意：provider 初始化会执行外部 DLL，本机实测 DML 版 ORT 上 append 仍可能 AV
-    // （0xc0000005），因此调用点外包 SEH；失败一律回退 CPU。调用方不能假设"加载了
-    // DML 运行库 = 一定能用 GPU"——适配器/驱动/会话环境都可能让它失败。
-    struct DmlApiV1 {
-        OrtStatus *(ORT_API_CALL *SessionOptionsAppendExecutionProvider_DML)(OrtSessionOptions *, int);
-    };
-
+    // 具体实现已抽到 ../onnx/DmlEp.cpp（OCR/YOLO 共用）：三处失败判据 + SEH 护栏
+    // + 日志文案只有一份，否则两条路径必然漂移，而失败全是"静默回退 CPU"。
+    // 调用方不能假设"加载了 DML 运行库 = 一定能用 GPU"——适配器/驱动/会话环境
+    // 都可能让它失败。
     bool append_dml_provider() {
-        try {
-            const void *raw_api = nullptr;
-            OrtStatus *st =
-                Ort::GetApi().GetExecutionProviderApi("DML", ORT_API_VERSION, &raw_api);
-            if (st) {
-                const char *msg = Ort::GetApi().GetErrorMessage(st);
-                cout << "OnnxYoloEngine: DirectML EP API unavailable: " << (msg ? msg : "unknown") << endl;
-                Ort::GetApi().ReleaseStatus(st);
-                return false;
-            }
-            if (!raw_api) return false;
-            const auto *dml = static_cast<const DmlApiV1 *>(raw_api);
-            DWORD seh = 0;
-            st = call_dml_append_seh(dml->SessionOptionsAppendExecutionProvider_DML, sopts, m_device, &seh);
-            if (seh) {
-                cout << "OnnxYoloEngine: DirectML append raised SEH 0x" << std::hex << seh << std::dec << endl;
-                return false;
-            }
-            if (!st) return true;
-            const char *msg = Ort::GetApi().GetErrorMessage(st);
-            cout << "OnnxYoloEngine: DirectML provider rejected: " << (msg ? msg : "unknown") << endl;
-            Ort::GetApi().ReleaseStatus(st);
-            return false;
-        } catch (const std::exception &e) {
-            cout << "OnnxYoloEngine: DirectML provider unavailable: " << e.what() << endl;
-            return false;
-        } catch (...) {
-            cout << "OnnxYoloEngine: DirectML provider unavailable (unknown exception)" << endl;
-            return false;
-        }
+        std::string detail;
+        const op::onnx::DmlApplyStatus st = op::onnx::TryAppendDml(sopts, m_device, &detail);
+        if (st == op::onnx::DmlApplyStatus::Applied)
+            return true;
+        cout << "OnnxYoloEngine: DirectML " << op::onnx::DescribeDmlStatus(st);
+        if (!detail.empty())
+            cout << " (" << detail << ")";
+        cout << endl;
+        return false;
     }
 
     // 解析加载参数。任务/类别/关键点提示只对本次加载有效；不重置会让上一次的

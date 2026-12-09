@@ -245,6 +245,9 @@ set(OP_TEST_SOURCES
   # decideFakeActive 的消息改写矩阵。opWndProc 在被注入进程里跑，宿主无法把 hook
   # 装到自己身上，所以判定逻辑抽成纯函数，这是唯一能确定性验证的切面。
   "fake_active_test.cpp"
+  # DirectML EP（2026-12-09 阶段一 #3）：--device 解析矩阵 + "DML 不可用时回退 CPU"。
+  # 本机 ORT 是 CPU-only 版，GPU 路径跑不出来，故确定性验证钉在解析与回退语义上。
+  "dml_device_test.cpp"
   # C API「null-handle 契约」冒烟：256 个导出里只有极少数进过 gtest，
   # 一旦某 API 忘了 null 检查 / 异常护栏 / 把内部负错误码透出去，回归网抓不到。
   # 本文件由 scripts/gen_c_api_null_handle_test.py 从 include/op_c_api.h 生成，勿手改。
@@ -303,7 +306,10 @@ target_sources(op_test PRIVATE ${OP_TEST_SOURCES})
 target_sources(op_test PRIVATE "${PROJECT_SOURCE_DIR}/libop/net/VncAddr.cpp"
                                "${PROJECT_SOURCE_DIR}/libop/ocr/SharedDict.cpp"
                                "${PROJECT_SOURCE_DIR}/libop/net/VmwareBind.cpp"
-                               "${PROJECT_SOURCE_DIR}/libop/hook/FakeActiveRule.cpp")
+                               "${PROJECT_SOURCE_DIR}/libop/hook/FakeActiveRule.cpp"
+                               # --device 解析：纯逻辑、无 onnxruntime 头依赖，
+                               # 编一份进测试进程即可直接测（库里的同名符号不可见）。
+                               "${PROJECT_SOURCE_DIR}/libop/onnx/DmlDevice.cpp")
 target_compile_definitions(op_test PRIVATE _UNICODE UNICODE _CMAKE_BUILD)
 if(DEFINED OP_ARCH_DEFINITION AND NOT OP_ARCH_DEFINITION STREQUAL "")
   target_compile_definitions(op_test PRIVATE "${OP_ARCH_DEFINITION}")
