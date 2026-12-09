@@ -10,6 +10,8 @@
 
 #include "../input/keyboard/KeyboardBackend.h"
 #include "../input/mouse/WinMouse.h"
+#include "../net/VmwareBind.h"
+#include "../net/VmwareGrabMouse.h"
 
 namespace op::binding {
 
@@ -29,7 +31,7 @@ enum BindFailReason : unsigned long {
     BIND_FAIL_BACKEND_BIND = 0x2009,   // 后端 Bind 失败（含 dx 钩子活性回环未通过）
 };
 
-class BindingSession {
+class BindingSession : public op::net::vmware::IGrabGate {
   public:
     BindingSession();
     ~BindingSession();
@@ -73,6 +75,21 @@ class BindingSession {
     const std::pair<wstring, wstring> &get_display_method() const;
     long set_display_method(const wstring &method);
 
+    // VMware grab 策略（2026-12-09，功能增强规划 阶段一 #1）。
+    // 返回是否需要在本次输入前把焦点/鼠标 grab 进客户机；非 vmware 绑定恒返回 false。
+    // is_click_input 区分"点击类"与"移动类"输入（仅 click 策略关心）。
+    bool NeedGrab(bool is_click_input) const;
+    // 执行一次 grab（把 VMware 窗口拉到前台并让画面窗口拿到焦点）。
+    // 幂等：同一次 grab 周期内重复调用不会反复 SetForegroundWindow（会打断用户操作）。
+    // 返回 1 成功 / 0 无需 grab 或失败。非 vmware 绑定恒返回 0。
+    long EnsureGrab(bool is_click_input);
+    // 当前生效的 grab 策略名（"auto"/"click"/"none"）；非 vmware 绑定返回空串。
+    const wchar_t *GetGrabPolicyName() const;
+    // IGrabGate：VmwareGrabMouse 在每次鼠标输入前回调。
+    void OnBeforeInput(bool is_click) override {
+        EnsureGrab(is_click);
+    }
+
     bool requestCapture(int x1, int y1, int w, int h, Image &img);
 
   private:
@@ -90,6 +107,14 @@ class BindingSession {
     bool _dx_attr_from_suffix;
     // 每次截图成功后的强制延时毫秒数(0-100),由 DownCpu 维护,不随解绑重置。
     int _down_cpu_rate = 0;
+    // VMware 绑定状态（2026-12-09，功能增强规划 阶段一 #1）。
+    // _vmware: 本次绑定是否含 vmware 显示/输入；_vmware_grab: grab 策略；
+    // _vmware_capture_wnd: 真正 BitBlt 的客户机画面窗口（可能等于 _display_hwnd）。
+    bool _vmware = false;
+    op::net::vmware::GrabPolicy _vmware_grab = op::net::vmware::GrabPolicy::Auto;
+    HWND _vmware_capture_wnd = nullptr;
+    // 上次 grab 的单调时间戳(ms)。EnsureGrab 用它做去抖：连续移动/连点不会每次都抢焦点。
+    unsigned long long _vmware_last_grab_ms = 0;
     std::pair<wstring, wstring> _display_method;
     Image _pic;
 

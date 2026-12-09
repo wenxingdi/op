@@ -69,6 +69,11 @@ constexpr int RDT_GL_STD = MAKE_RENDER(OPENGL, 1);
 constexpr int RDT_GL_NOX = MAKE_RENDER(OPENGL, 2);
 constexpr int RDT_GL_ES = MAKE_RENDER(OPENGL, 3);
 constexpr int RDT_GL_FI = MAKE_RENDER(OPENGL, 4); // glFinish
+// VMware 绑定（2026-12-09，功能增强规划 阶段一 #1）。
+// 抓图就是 GDI BitBlt VM 客户机画面窗口 DC，所以归在 GDI 家族下用一个独立 flag，
+// 而不是新增 RENDER_TYPE：新增类型要同步改 get_image_type / createDisplay /
+// display_mode_name 三处 switch，且下游按 GET_RENDER_TYPE 分流的代码会全部漏判。
+constexpr int RDT_VMWARE = MAKE_RENDER(GDI, 5);
 
 enum INPUT_TYPE {
     IN_NORMAL = 0,

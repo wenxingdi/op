@@ -202,6 +202,8 @@ set(OP_NETWORK_SOURCES
   "network/HttpRequest.cpp"
   # VNC 地址自动发现 + VMware 自动发现（2026-12-09，阶段二 #4/#5）
   "net/VncAddr.cpp"
+  # VMware 绑定：grab 策略 + 客户机画面窗口定位（2026-12-09，阶段一 #1）
+  "net/VmwareBind.cpp"
 )
 
 # ---- ONNX Runtime 可用性探测（特意放在源列表之前：列表要据此裁剪）--------------

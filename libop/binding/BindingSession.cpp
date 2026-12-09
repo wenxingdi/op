@@ -21,6 +21,7 @@
 #include "../input/keyboard/DxKeyboard.h"
 #include "../input/keyboard/WinKeyboard.h"
 #include "../input/mouse/DxMouse.h"
+#include "../net/VmwareBind.h"
 #include <memory>
 
 namespace op::binding {
@@ -104,6 +105,21 @@ bool class_equals(const std::wstring &class_name_lower, const wchar_t *needle) {
     return class_name_lower == needle;
 }
 
+// smouse/skeypad 的 "vmware[.grab=auto|click|none]" 解析。
+// 返回 true 表示这是 vmware 输入模式；policy 默认 auto（不带 .grab 后缀时）。
+// 后缀写错必须返回 false 而不是退回 auto —— dx 侧对非法 grab 值也是硬失败
+// （"invalid vmware.grab value"），静默降级会让用户以为策略生效了。
+bool parse_vmware_input_mode(const std::wstring &s, op::net::vmware::GrabPolicy &policy) {
+    policy = op::net::vmware::GrabPolicy::Auto;
+    const std::wstring low = to_lower_ascii(s);
+    if (low == L"vmware")
+        return true;
+    const std::wstring prefix = L"vmware.";
+    if (low.rfind(prefix, 0) != 0)
+        return false;
+    return op::net::vmware::ParseGrabPolicy(low.substr(prefix.size()), policy);
+}
+
 bool prefers_wgc(HWND hwnd) {
     const std::wstring class_name = to_lower_ascii(window_class_name(hwnd));
     if (class_name.empty())
@@ -180,6 +196,7 @@ constexpr DisplayModeEntry kDisplayModes[] = {
     {L"opengl.nox", RDT_GL_NOX},
     {L"opengl.es", RDT_GL_ES},
     {L"opengl.fi", RDT_GL_FI},
+    {L"vmware", RDT_VMWARE},
 };
 
 // 名字 → 模式；未命中返回 false。
@@ -256,9 +273,18 @@ long BindingSession::BindWindowEx(LONG_PTR display_hwnd, LONG_PTR input_hwnd, co
         display_candidates.push_back(display);
     // check mouse
     int mouse_dx_mask = 0;
+    op::net::vmware::GrabPolicy mouse_grab = op::net::vmware::GrabPolicy::Auto;
+    op::net::vmware::GrabPolicy keypad_grab = op::net::vmware::GrabPolicy::Auto;
+    bool mouse_vmware = false;
+    bool keypad_vmware = false;
     if (smouse == L"normal")
         mouse = INPUT_TYPE::IN_NORMAL;
     else if (smouse == L"windows")
+        mouse = INPUT_TYPE::IN_WINDOWS;
+    else if ((mouse_vmware = parse_vmware_input_mode(smouse, mouse_grab)))
+        // VMware 输入不是"注入"：游戏在 VM 里，本机只能把消息投给 VMware 自己的窗口。
+        // 因此复用 IN_WINDOWS 的消息投递路径（SendMessage 到 VMware 客户机画面窗口），
+        // 由 VMware 自己转发进客户机；_vmware_wnd 决定了投递给哪个窗口。
         mouse = INPUT_TYPE::IN_WINDOWS;
     else if (smouse.rfind(L"dx", 0) == 0) {
         mouse = INPUT_TYPE::IN_DX;
@@ -279,6 +305,8 @@ long BindingSession::BindWindowEx(LONG_PTR display_hwnd, LONG_PTR input_hwnd, co
     else if (skeypad == L"normal.hd")
         keypad = INPUT_TYPE::IN_NORMAL2;
     else if (skeypad == L"windows")
+        keypad = INPUT_TYPE::IN_WINDOWS;
+    else if ((keypad_vmware = parse_vmware_input_mode(skeypad, keypad_grab)))
         keypad = INPUT_TYPE::IN_WINDOWS;
     else if (skeypad.rfind(L"dx", 0) == 0) {
         keypad = INPUT_TYPE::IN_DX;
@@ -323,6 +351,39 @@ long BindingSession::BindWindowEx(LONG_PTR display_hwnd, LONG_PTR input_hwnd, co
         setlog(L"normal.wgc requires Windows 10 build 18362 or later");
         ::SetLastError(BIND_FAIL_WGC_OS);
         return 0;
+    }
+
+    // VMware 绑定（2026-12-09，功能增强规划 阶段一 #1）：
+    //   1) 显示：用户给的是 VMUIFrame（或已是 mks 画面窗口），定位到真正的客户机画面窗口再 BitBlt。
+    //      截错窗口不会报错，只会截到工具栏 —— 所以这里必须做窗口树搜索。
+    //   2) 输入：vmware/vmware.grab=* 已复用 IN_WINDOWS 消息路径；投递目标同样是客户机画面窗口。
+    //      dx 侧写明 "dx/vmware input or dx.graphic mode requires non-zero hwnd"，
+    //      所以 display="vmware" 但 hwnd=0（被换成桌面窗口）时直接判失败，不静默绑到桌面。
+    const bool vmware_display = (display == RDT_VMWARE);
+    const bool vmware_input = mouse_vmware || keypad_vmware;
+    if (vmware_display || vmware_input) {
+        if (display_hwnd == 0 || input_hwnd == 0 || displayWnd == ::GetDesktopWindow()) {
+            setlog(L"vmware bind requires a non-zero window handle (display_hwnd=%p input_hwnd=%p)",
+                   display_hwnd, input_hwnd);
+            ::SetLastError(BIND_FAIL_INVALID_HWND);
+            return 0;
+        }
+        // mouse 与 keypad 的 grab 策略互相独立，但只有一个 grab 状态可用；
+        // 更严格的（none > click > auto）胜出：若用户给鼠标 none、键盘 auto，
+        // 按 auto 执行会把鼠标也 grab 进客户机，超出用户对鼠标的授权。
+        auto stricter = [](op::net::vmware::GrabPolicy a, op::net::vmware::GrabPolicy b) {
+            return static_cast<int>(a) > static_cast<int>(b) ? a : b;
+        };
+        _vmware_grab = mouse_vmware ? (keypad_vmware ? stricter(mouse_grab, keypad_grab) : mouse_grab)
+                                    : keypad_grab;
+        _vmware = true;
+        // 画面窗口：display_hwnd 是画面来源，input_hwnd 是输入目标；两者各自解析。
+        _vmware_capture_wnd = op::net::vmware::ResolveCaptureWindow(displayWnd);
+        HWND vm_input_target = op::net::vmware::ResolveCaptureWindow(inputWnd);
+        if (vmware_input)
+            inputWnd = vm_input_target;
+        setlog(L"vmware bind: capture_wnd=%p input_wnd=%p grab=%s", _vmware_capture_wnd, inputWnd,
+               op::net::vmware::GrabPolicyName(_vmware_grab));
     }
 
     // dx 通道后缀（"dx.dinput" 等）：合并 mouse/keypad 的显式通道掩码，覆盖 _dx_attr。
@@ -389,7 +450,9 @@ long BindingSession::BindWindowEx(LONG_PTR display_hwnd, LONG_PTR input_hwnd, co
             continue;
         }
 
-        display_ret = _capture->Bind(displayWnd, display);
+        // VMware：抓的是客户机画面窗口，不是用户给的外框窗口。
+        const HWND capture_wnd = vmware_display ? _vmware_capture_wnd : displayWnd;
+        display_ret = _capture->Bind(capture_wnd, display);
         if (display_ret == 1 && mouse_ret == 1 && keypad_ret == 1) {
             bind_ok = true;
             break;
@@ -493,6 +556,11 @@ long BindingSession::reset_bind_state(bool restore_default_input) {
     _mode = 0;
     _mouse_mode = INPUT_TYPE::IN_NORMAL;
     _keypad_mode = INPUT_TYPE::IN_NORMAL;
+    // VMware 状态随绑定生命周期：解绑后必须清掉，否则下次普通绑定会带着
+    // 上次的 grab 策略/画面窗口句柄（句柄可能已被关闭）。
+    _vmware = false;
+    _vmware_grab = op::net::vmware::GrabPolicy::Auto;
+    _vmware_capture_wnd = nullptr;
 
     if (_capture) {
         _capture->UnBind();
@@ -533,6 +601,53 @@ const wchar_t *BindingSession::GetDisplayMethodName() const {
     if (!_is_bind)
         return L"";
     return display_mode_name_full(_display);
+}
+
+const wchar_t *BindingSession::GetGrabPolicyName() const {
+    if (!_vmware)
+        return L"";
+    return op::net::vmware::GrabPolicyName(_vmware_grab);
+}
+
+bool BindingSession::NeedGrab(bool is_click_input) const {
+    if (!_vmware || !_is_bind)
+        return false;
+    return op::net::vmware::ShouldGrab(_vmware_grab, is_click_input);
+}
+
+long BindingSession::EnsureGrab(bool is_click_input) {
+    if (!NeedGrab(is_click_input))
+        return 0;
+
+    const HWND target = _vmware_capture_wnd ? _vmware_capture_wnd : _display_hwnd;
+    if (!target || !::IsWindow(target))
+        return 0;
+
+    // 去抖：同一轮输入里连续 20 次移动不该抢 20 次焦点。300ms 内的重复 grab 直接跳过
+    // （帧间隔级操作，人眼/VMware 都感知不到差异，但抢焦点会打断用户正在做的别的事）。
+    constexpr unsigned long long kGrabDebounceMs = 300;
+    const unsigned long long now = ::GetTickCount64();
+    if (_vmware_last_grab_ms != 0 && now - _vmware_last_grab_ms < kGrabDebounceMs)
+        return 1; // 仍视为已 grab
+    _vmware_last_grab_ms = now;
+
+    // grab = 把 VMware 窗口拉到前台并让画面窗口拿到焦点，之后 VMware 自己会把
+    // 键鼠事件转进客户机。先试 SetForegroundWindow（已在后台被系统拒绝时回落），
+    // 再不成功就用 AttachThreadInput + SetFocus 兜底（VMware 全屏时常见）。
+    ::SetForegroundWindow(target);
+    if (::GetForegroundWindow() == target)
+        return 1;
+
+    const DWORD target_tid = ::GetWindowThreadProcessId(target, nullptr);
+    const DWORD self_tid = ::GetCurrentThreadId();
+    bool attached = false;
+    if (target_tid != 0 && target_tid != self_tid)
+        attached = ::AttachThreadInput(self_tid, target_tid, TRUE) != FALSE;
+    ::SetFocus(target);
+    if (attached)
+        ::AttachThreadInput(self_tid, target_tid, FALSE);
+
+    return ::GetFocus() == target ? 1 : 0;
 }
 
 void BindingSession::lock_data() {
@@ -710,9 +825,14 @@ std::shared_ptr<ICaptureBackend> BindingSession::createDisplay(int mode) {
 }
 
 std::unique_ptr<WinMouse> BindingSession::createMouse(int mode) {
-    if (mode == INPUT_TYPE::IN_NORMAL || mode == INPUT_TYPE::IN_WINDOWS)
-        return std::make_unique<WinMouse>();
-    else if (mode == INPUT_TYPE::IN_DX) {
+    if (mode == INPUT_TYPE::IN_NORMAL || mode == INPUT_TYPE::IN_WINDOWS) {
+        auto base = std::make_unique<WinMouse>();
+        // VMware 输入：包一层 grab 装饰器，让所有鼠标入口（含 XButton/Wheel）统一
+        // 遵守 grab 策略。非 vmware 绑定原样返回，路径零变化。
+        if (_vmware)
+            return std::make_unique<op::net::vmware::VmwareGrabMouse>(std::move(base), this);
+        return base;
+    } else if (mode == INPUT_TYPE::IN_DX) {
         return std::make_unique<DxMouse>();
     }
     return nullptr;
