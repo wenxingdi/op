@@ -369,6 +369,27 @@ class Op:
     def get_process_info(self, pid: int) -> str:
         return self._call_string("OpGetProcessInfo", int(pid))
 
+    def vnc_find_addr(
+        self, hwnd: int = 0, pid: int = 0, ports: str = "", prefer: int = 0
+    ) -> str:
+        """VNC 地址自动发现：按窗口/进程的 TCP 连接筛出远端 VNC 端口，返回 "ip:port"。
+
+        hwnd 非 0 时取该窗口所属进程；pid 仅在 hwnd 为 0 时使用。
+        ports 为空走默认 "5900-5999|6080|8080"；prefer 0=首个 1=择优 2=全部（"a|b|c"）。
+        找不到返回空串。拿到地址后可直接 ``bind_window(0, "vnc://" + addr, ...)``。
+        """
+        return self._call_string(
+            "OpVncFindAddr", int(hwnd), int(pid), ports, int(prefer)
+        )
+
+    def enum_vm(self, with_config: bool = False) -> str:
+        """枚举本机 VMware 虚拟机，返回 JSON 数组文本（永不失败）。
+
+        元素字段：hwnd/pid/name/vmxPath/vncAddr/captureName/vmId。
+        with_config=True 会读 vmx 配置补 displayName 与 RemoteDisplay.vnc.* 拼出的地址（碰磁盘，慢）。
+        """
+        return self._call_string("OpEnumVm", 1 if with_config else 0)
+
     def get_special_window(self, flag: constants.SpecialWindow | int) -> int:
         return self._call_intptr("OpGetSpecialWindow", int(flag))
 
@@ -952,6 +973,19 @@ class Op:
     def get_dx_attr(self) -> int:
         """返回当前的 dx 输入通道开关掩码。"""
         return self._call_int("OpGetDxAttr")
+
+    def set_fake_active(self, mode: int) -> int:
+        """窗口假激活开关（等价 dx.public.fake.window.min），mode 0=关 1=开。
+
+        只对 dx 鼠标/键盘绑定有效：mode=1 时目标进程内的 Hook 吞掉
+        WM_SIZE(SIZE_MINIMIZED) 并把失活改写为激活，让"后台才停渲染/停音频"的程序继续工作。
+        会话级配置（解绑不重置，下次 dx 绑定自动下发）。目标进程未注入输入 Hook 时返回 0。
+        """
+        return self._call_int("OpSetFakeActive", int(mode))
+
+    def get_fake_active(self) -> int:
+        """返回当前假激活开关（0/1）。"""
+        return self._call_int("OpGetFakeActive")
 
     def get_bind_window(self) -> int:
         return self._call_intptr("OpGetBindWindow")
@@ -1964,6 +1998,18 @@ class Op:
     def set_dict(self, idx: int, file_name: str | Path) -> bool:
         return self._call_ok("OpSetDict", int(idx), str(file_name))
 
+    def enable_share_dict(self, name: str) -> int:
+        """共享字库（等价 dx EnableShareDict）：把本进程字库发布到命名共享内存供多进程复用。
+
+        开启后本进程 SetDict 读到的 OP 二进制 .dict 会把**文件原始字节**发布到
+        ``Local\\<name>``；其他进程调用同一个 ``enable_share_dict(name)`` 后再 SetDict
+        同一字库文件，直接从共享段反序列化（万条库实测 200~600ms → <20ms）。
+
+        返回 1 = 已开启；0 = 已关闭（name 传空串）或名字非法。
+        只覆盖 OP 二进制字库（.dict），大漠文本字库不参与共享。
+        """
+        return self._call_int("OpEnableShareDict", name)
+
     def get_dict(self, idx: int, font_index: int) -> str:
         return self._call_string("OpGetDict", int(idx), int(font_index))
 
@@ -2709,6 +2755,71 @@ class Op:
         """单目标 + flags（正则/精确/形近容错）。"""
         return self._call_string(
             "OpFindStrEx2", int(x1), int(y1), int(x2), int(y2), pattern, color, float(sim), int(flags)
+        )
+
+    def find_str_with_font(
+        self,
+        x1: int,
+        y1: int,
+        x2: int,
+        y2: int,
+        text: str,
+        font_name: str,
+        size: int,
+        color: str,
+        sim: float,
+    ) -> str:
+        """用系统字体现渲染点阵再比对，免做字库。返回 JSON：found/ret/x/y/hits/xs/font/size/sim。
+
+        size 是**字符实际像素高**（不是磅值）；像素级比对，对 DPI 缩放与 ClearType
+        子像素渲染敏感，跨 DPI 请调大 sim 或改用 :meth:`find_str_with_font_ex` 的 size_tolerance。
+        """
+        return self._call_string(
+            "OpFindStrWithFont",
+            int(x1),
+            int(y1),
+            int(x2),
+            int(y2),
+            text,
+            font_name,
+            int(size),
+            color,
+            float(sim),
+        )
+
+    def find_str_with_font_ex(
+        self,
+        x1: int,
+        y1: int,
+        x2: int,
+        y2: int,
+        text: str,
+        font_name: str,
+        size: int,
+        color: str,
+        sim: float,
+        weight: int = 400,
+        italic: int = 0,
+        size_tolerance: int = 1,
+    ) -> str:
+        """:meth:`find_str_with_font` 的可调字重/斜体/字号容差版。
+
+        weight 400(常规)/700(粗体)，italic 0/1，size_tolerance 0..8（0=只试精确 size）。
+        """
+        return self._call_string(
+            "OpFindStrWithFontEx",
+            int(x1),
+            int(y1),
+            int(x2),
+            int(y2),
+            text,
+            font_name,
+            int(size),
+            int(weight),
+            int(italic),
+            int(size_tolerance),
+            color,
+            float(sim),
         )
 
     # ---- 内存直操作二期：找图 ----

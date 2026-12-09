@@ -1,6 +1,6 @@
 # OP 插件 API 速查（LLM 上下文版）
 
-> 源：`include/libop.h` · 440 个接口 · 生成于 2026-12-09 17:35 · 由 scripts/gen_api_reference.py 生成（勿手改）
+> 源：`include/libop.h` · 449 个接口 · 生成于 2026-12-10 01:26 · 由 scripts/gen_api_reference.py 生成（勿手改）
 
 调用约定：出参不传入，聚成返回值元组（顺序 = signature 的 → 后列表）；坐标为物理像素，绑定窗口后为客户区坐标；字符串 UTF-16。
 
@@ -39,7 +39,7 @@
 - `GetMachineCode() → (ret)` — 获取本机机器码（读注册表 MachineGuid，64 位视图；失败返回空串）。⚠️ 该值由 Windows 安装时生成，是本机唯一标识、属于设备指纹：仅在本机使用，不要直接作为授权令牌外传，也不要写进日志或 HTTP 请求体上传到远端；如确需对外标识设备，请先加盐哈希或改用业务侧账号 ID。
 - `IsElevated() → (ret)` — 检测当前进程是否以管理员权限运行. 1是 0否
 
-## Window 窗口（92）
+## Window 窗口（93）
 
 - `EnumWindow(parent, title, class_name, filter) → (ret)` — 根据指定条件,枚举系统中符合条件的窗口
 - `EnumWindowByProcess(process_name, title, class_name, filter) → (ret)` — 根据指定进程以及其它条件,枚举系统中符合条件的窗口
@@ -56,6 +56,7 @@
 - `GetMousePointWindow() → (ret)` — 获取鼠标指向的可见窗口句柄
 - `GetPointWindow(x, y) → (ret)` — 获取给定坐标的可见窗口句柄
 - `GetProcessInfo(pid) → (ret)` — 根据指定的pid获取进程详细信息
+- `EnumVm(with_config) → (ret)` — 枚举本机 VMware 虚拟机（2026-12-09）。
 - `GetSpecialWindow(flag) → (ret)` — 获取特殊窗口
 - `GetWindow(hwnd, flag) → (ret)` — 获取给定窗口相关的窗口句柄
 - `GetWindowClass(hwnd) → (ret)` — 获取窗口的类名
@@ -134,7 +135,7 @@
 - `UiaRelease(element_id) → (ret)` — 释放单个元素 / 释放全部（返回释放个数）。长期运行的脚本必须及时释放，否则注册表只增不减。
 - `UiaReleaseAll() → (ret)` — 
 
-## Binding 后台绑定（10）
+## Binding 后台绑定（12）
 
 - `BindWindow(hwnd, display, mouse, keypad, mode) → (ret)` — 兼容旧接口的单句柄绑定。显示和输入都使用同一个 hwnd。
 - `BindWindowEx(display_hwnd, input_hwnd, display, mouse, keypad, mode) → (ret)` — 扩展绑定接口。显示截图使用 display_hwnd，鼠标和键盘输入使用 input_hwnd。
@@ -143,14 +144,17 @@
 - `DownCpu(type, rate) → (ret)` — 绑定降载(降低多开 CPU 占用):每次截图成功后强制延时 rate 毫秒(0-100,自动钳制),0 表示关闭。
 - `SetDxAttr(attr, value) → (ret)` — 设置 dx 输入通道开关。只对 dx 鼠标、dx 键盘有效。
 - `GetDxAttr() → (ret)` — 获取当前的 dx 输入通道开关掩码。
+- `SetFakeActive(mode) → (ret)` — 窗口假激活（对应 dx.public.fake.window.min）。只对 dx 鼠标/键盘绑定有效。
+- `GetFakeActive() → (ret)` — 返回当前假激活开关（0/1）。
 - `GetBindWindow() → (ret)` — 获取当前对象已经绑定的显示窗口句柄. 无绑定返回0
 - `IsBind() → (ret)` — 判定当前对象是否已绑定窗口.
 - `GetDisplayMethod() → (ret)` — 获取当前实际生效的图色模式名（"normal"/"gdi2"/"dx2"/"dx.d3d11"/"normal.wgc"/"opengl.nox" …）。
 
-## Input 键鼠输入（53）
+## Input 键鼠输入（54）
 
 - `GetCursorPos() → (x, y, ret)` — 获取鼠标位置.
 - `GetCursorShape() → (ret)` — 获取当前鼠标形状: visible,hash,width,height,hotX,hotY.
+- `GetCursorSpot() → (retstr, ret)` — 获取当前鼠标光标热点坐标（相对光标图像左上角）。输出 "hotX,hotY"；不可见/失败输出空串且 ret=0。
 - `GetCursorImage() → (ret)` — 获取当前鼠标光标图像：32bpp BMP 的 Base64（top-down BGRA 含 alpha）。
 - `MoveR(x, y) → (ret)` — 鼠标相对于上次的位置移动rx,ry.
 - `MoveTo(x, y) → (ret)` — 把鼠标移动到目的点(x,y)
@@ -203,7 +207,7 @@
 - `InputSyncLink(master, slave, enable) → (ret)` — 主从同步：把 master 实例产生的输入事件**异步**投递到 slave 实例。
 - `InputSyncStatus() → (retjson)` — 主从链路诊断（本实例视角）：
 
-## Image 图色（31）
+## Image 图色（33）
 
 - `Capture(x1, y1, x2, y2, file_name) → (ret)` — 抓取指定区域(x1, y1, x2, y2)的图像, 保存为file
 - `CmpColor(x, y, color, sim) → (ret)` — sim 语义注意（继承大漠，各家族不一致，传参前请确认）：
@@ -219,6 +223,8 @@
 - `FindColorBlockEx(x1, y1, x2, y2, color, sim, count, height, width) → (retstr)` — 查找指定区域内的所有颜色块, 颜色格式"RRGGBB-DRDGDB", 注意, 和按键的颜色格式相反
 - `FindColorBlockExS(x1, y1, x2, y2, color, sim, count, height, width, mode) → (retstr)` — 颜色块增强版：mode=0 raw（同 FindColorBlockEx）；mode=1 重合窗口聚类合并，每个色块只返回一个左上角坐标
 - `GetColor(x, y) → (ret)` — 获取(x,y)的颜色
+- `GetAveRGB(x1, y1, x2, y2) → (retstr, ret)` — 区域平均色（RGB 各分量算术平均）。输出 "RRGGBB"；区域为空/截图失败输出空串且 ret=0。
+- `GetAveHSV(x1, y1, x2, y2) → (retstr, ret)` — 区域平均色 + HSV 分量。retstr 形如 "RRGGBB,hhh,sss,vvv"（h 0~359、s/v 0~100）。
 - `Hex2RGB(color) → (r, g, b, ret)` — 颜色串转 RGB 分量。支持 "RRGGBB"/"AARRGGBB"，可带 # / 0x 前缀，大小写不敏感；
 - `Hex2ARGB(color) → (a, r, g, b, ret)` — 同 Hex2RGB，另输出 alpha；6 位输入 alpha=255。
 - `ARGB2Hex(a, r, g, b) → (ret)` — RGB 分量转 "AARRGGBB"（大写）。分量越界按 0/255 截断；ret=1。
@@ -278,7 +284,7 @@
 - `CvEdgeMatchTemplate(x, y, width, height, template_name, threshold) → (retjson, ret)` — 边缘匹配，返回命中 JSON 数组
 - `CvShapeMatchTemplate(x, y, width, height, template_name, threshold) → (retjson, ret)` — 形状匹配，返回命中 JSON 数组
 
-## OCR 文字识别（135）
+## OCR 文字识别（138）
 
 - `SetOcrEngine(path_of_engine, dll_name, argv) → ret` — 选择 OCR 引擎并透传启动参数。engine: "onnx"/空/任意未知名=内置 ONNX（默认）。
 - `OcrWarmup() → (ret)` — OCR 预热（P2 第二十六批 2026-10-16，对齐 OLA OcrWarmup）：触发引擎懒加载 + 一次小图推理，
@@ -297,6 +303,7 @@
 - `Assemble(asm_text, arch) → (retjson, ret)` — Assemble：汇编文本 -> 机器码（keystone / LLVM MC，静态链入，无新增 DLL 依赖）。
 - `Disassemble(bytes_hex, address, count, arch) → (retjson, ret)` — Disassemble：机器码 -> 汇编文本（capstone，静态链入）。
 - `SetDict(idx, file_name) → (ret)` — 设置字库文件
+- `EnableShareDict(name) → (ret)` — 共享字库（2026-12-09，对齐 dx 的 EnableShareDict）。
 - `GetDict(idx, font_index) → (retstr)` — 获取指定字库中指定条目的字库信息
 - `SetMemDict(idx, data, size) → (ret)` — 设置内存字库文件
 - `UseDict(idx) → (ret)` — 使用哪个字库文件进行识别
@@ -368,6 +375,8 @@
 - `FindStrBatch(x1, y1, x2, y2, json_targets, color, sim) → (ret_json)` — 【P1 2026-11-21】多目标结构化查找：一次 det+rec，引擎内匹配全部目标。
 - `FindStrEx2(x1, y1, x2, y2, pattern, color, sim, flags) → (ret_json)` — 【P1】单目标增强查找（标量入参）。flags 位：
 - `OcrLastProfile() → (ret_json)` — 【P3 2026-11-21】上一次 OCR 的分项耗时（det/cls/rec 分别计时），JSON 输出。
+- `FindStrWithFont(x1, y1, x2, y2, text, font_name, size, color, sim) → (ret, ret, ret, ret_xs)` — ============================================================================
+- `FindStrWithFontEx(x1, y1, x2, y2, text, font_name, size, weight, italic, size_tolerance, color, sim) → (ret, ret, ret, ret_xs)` — FindStrWithFont 的可选参数版：weight=400(常规)/700(粗体)，italic=0/1，
 - `OcrAuto(x1, y1, x2, y2, sim) → (ret_str)` — 识别屏幕范围(x1,y1,x2,y2)内的字符串，无需指定颜色。
 - `OcrFromFile(file_name, color_format, sim) → (retstr)` — 从文件中识别图片，规则同 Ocr。免字库路径 color_format 不参与识别（直接对原图跑引擎，要按颜色过滤请用 OcrAutoColorFromFile/AutoOcrFromFile）。
 - `OcrAutoColorFromFile(file_name, color_format, sim) → (retstr)` — 文件版 OcrAutoColor：读取图片后按颜色二值化再做免字库 OCR。颜色容差：带偏色段 "RRGGBB-DRDGDB"（如 0F1721-606060）按偏色值逐通道匹配；不带偏色段默认容差 0x60。容差按场景选（2026-10-16 三场景 58 张实测）：浅色底+深色小字 → 留空走默认 0x60；深色/花纹底+彩色字（典型游戏 UI）→ 显式小偏色 0x10~0x30，0x60 会把近色背景混进 mask 打出乱码；字色变化时用 | 枚举多色，如 "E01111-202020|33EE33-202020"（实测 58/58 全对）。偏色段必须写满 6 位十六进制，短段/非法段会被拒绝并按 000000 处理（写 __op.log 报错）。

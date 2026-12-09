@@ -158,6 +158,9 @@ def _bind(dll: ctypes.WinDLL) -> ctypes.WinDLL:
         ("OpGetMousePointWindow", intptr_t, [op_handle]),
         ("OpGetPointWindow", intptr_t, [op_handle, c_int, c_int]),
         ("OpGetProcessInfo", c_wchar_p, [op_handle, c_int]),
+        # 自动发现链（2026-12-09）：VNC 地址 / VMware 虚拟机
+        ("OpVncFindAddr", c_wchar_p, [op_handle, intptr_t, c_int, c_wchar_p, c_int]),
+        ("OpEnumVm", c_wchar_p, [op_handle, c_int]),
         ("OpGetSpecialWindow", intptr_t, [op_handle, c_int]),
         ("OpGetWindow", intptr_t, [op_handle, intptr_t, c_int]),
         ("OpGetWindowClass", c_wchar_p, [op_handle, intptr_t]),
@@ -207,6 +210,9 @@ def _bind(dll: ctypes.WinDLL) -> ctypes.WinDLL:
         ("OpLockInput", c_int, [op_handle, c_int]),
         ("OpSetDxAttr", c_int, [op_handle, c_int, c_int]),
         ("OpGetDxAttr", c_int, [op_handle]),
+        # 窗口假激活（2026-12-09）
+        ("OpSetFakeActive", c_int, [op_handle, c_int]),
+        ("OpGetFakeActive", c_int, [op_handle]),
         ("OpGetBindWindow", intptr_t, [op_handle]),
         ("OpIsBind", c_int, [op_handle]),
         ("OpGetDisplayMethod", c_wchar_p, [op_handle]),
@@ -267,6 +273,10 @@ def _bind(dll: ctypes.WinDLL) -> ctypes.WinDLL:
         ("OpFindColorBlock", c_int, [op_handle, c_int, c_int, c_int, c_int, c_wchar_p, c_double, c_int, c_int, c_int, c_int_p, c_int_p]),
         ("OpFindColorBlockEx", c_wchar_p, [op_handle, c_int, c_int, c_int, c_int, c_wchar_p, c_double, c_int, c_int, c_int]),
         ("OpGetColor", c_wchar_p, [op_handle, c_int, c_int]),
+        # 区域平均色 / 光标热点（2026-12-09）
+        ("OpGetAveRGB", c_wchar_p, [op_handle, c_int, c_int, c_int, c_int]),
+        ("OpGetAveHSV", c_wchar_p, [op_handle, c_int, c_int, c_int, c_int]),
+        ("OpGetCursorSpot", c_wchar_p, [op_handle]),
         ("OpGetColorNum", c_int, [op_handle, c_int, c_int, c_int, c_int, c_wchar_p, c_double]),
         ("OpSetDisplayInput", c_int, [op_handle, c_wchar_p]),
         ("OpLoadPic", c_int, [op_handle, c_wchar_p]),
@@ -318,6 +328,7 @@ def _bind(dll: ctypes.WinDLL) -> ctypes.WinDLL:
         ("OpYoloDetect", c_wchar_p, [op_handle, c_int, c_int, c_int, c_int, c_double, c_double]),
         ("OpYoloDetectFromFile", c_wchar_p, [op_handle, c_wchar_p, c_double, c_double]),
         ("OpSetDict", c_int, [op_handle, c_int, c_wchar_p]),
+        ("OpEnableShareDict", c_int, [op_handle, c_wchar_p]),
         ("OpGetDict", c_wchar_p, [op_handle, c_int, c_int]),
         ("OpSetMemDict", c_int, [op_handle, c_int, c_void_p, c_int]),
         ("OpUseDict", c_int, [op_handle, c_int]),
@@ -536,6 +547,12 @@ def _bind(dll: ctypes.WinDLL) -> ctypes.WinDLL:
          [op_handle, c_int, c_int, c_int, c_int, c_wchar_p, c_wchar_p, c_double]),
         ("OpFindStrEx2", c_wchar_p,
          [op_handle, c_int, c_int, c_int, c_int, c_wchar_p, c_wchar_p, c_double, c_int]),
+        # 免字库找字：GDI 渲染点阵 + 现有 FindStr 引擎（2026-12-09）
+        ("OpFindStrWithFont", c_wchar_p,
+         [op_handle, c_int, c_int, c_int, c_int, c_wchar_p, c_wchar_p, c_int, c_wchar_p, c_double]),
+        ("OpFindStrWithFontEx", c_wchar_p,
+         [op_handle, c_int, c_int, c_int, c_int, c_wchar_p, c_wchar_p, c_int, c_int, c_int, c_int,
+          c_wchar_p, c_double]),
         # 内存直操作二期：找图/找色/取色/计数/多色/色块
         ("OpFindPicFromMem", c_int,
          [op_handle, c_wchar_p, c_int, c_int, c_int, c_int, c_wchar_p, c_wchar_p, c_double, c_int,

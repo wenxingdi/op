@@ -292,7 +292,8 @@ OP_C_API int OP_CALL OpDownCpu(op_handle handle, int type, int rate);
 OP_C_API int OP_CALL OpSetDxAttr(op_handle handle, int attr, int value);
 OP_C_API int OP_CALL OpGetDxAttr(op_handle handle);
 // 窗口假激活（dx.public.fake.window.min 等价）。mode: 0 关 / 1 开。会话级，解绑不重置。
-// 只对 dx 鼠标/键盘绑定有效；目标进程未注入 Hook 时返回 0（仅记录配置）。
+// 只对 dx 鼠标/键盘绑定有效。返回 1 = 配置已记录（当前没有生效的 dx 输入绑定时仅记录，
+// 下次 dx 绑定自动下发）；0 = mode 非法或下发到目标进程 Hook 失败。
 OP_C_API int OP_CALL OpSetFakeActive(op_handle handle, int mode);
 OP_C_API int OP_CALL OpGetFakeActive(op_handle handle);
 OP_C_API intptr_t OP_CALL OpGetBindWindow(op_handle handle);

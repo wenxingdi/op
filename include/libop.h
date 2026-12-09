@@ -527,7 +527,8 @@ class OP_API Op {
     // mode=1 时目标进程内的 Hook 会吞掉 WM_SIZE(SIZE_MINIMIZED)，把 WM_ACTIVATE/
     // WM_ACTIVATEAPP/WM_NCACTIVATE 的失活改写成激活，让"后台才停渲染/停音频"的程序
     // 维持工作。mode=0 关闭。会话级配置：解绑不清空，下次 dx 绑定后自动下发。
-    // 目标进程未注入输入 Hook 时返回 0（此时只记录配置）。
+    // ret=1 配置已记录（没有生效中的 dx 输入绑定时仅记录，下次绑定自动下发）；
+    // ret=0 mode 非法或下发到目标进程 Hook 失败。
     void SetFakeActive(_In_ long mode, _Out_ long *ret);
     // 返回当前假激活开关（0/1）。
     void GetFakeActive(_Out_ long *ret);

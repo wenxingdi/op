@@ -2,9 +2,9 @@
   "meta": {
     "title": "OP 插件 API 目录（大模型 function-calling 版）",
     "source": "include/libop.h",
-    "generated": "2026-12-09 17:35",
+    "generated": "2026-12-10 01:26",
     "generator": "scripts/gen_api_reference.py",
-    "total_functions": 440,
+    "total_functions": 449,
     "usage": {
       "python_pyop": "import pyop  # swig 绑定（pip 包 op-plugins），方法名保持 PascalCase；bin/x64/pyop.py + _pyop.pyd 置于工作目录或 sys.path\nop = pyop.Op()\nx, y, ret = op.FindPic(x1, y1, x2, y2, files, delta_color, sim, dir)",
       "python_ctypes": "from op import Op  # ctypes 包装（pip install -e bindings/python），方法名 snake_case（见每函数 python_ctypes_name 字段）\nop = Op(dll_path=r'D:\\op\\bin\\x64\\op_c_api_x64.dll')\nx, y, ret = op.find_pic(x1, y1, x2, y2, files, delta_color, sim, dir)",
@@ -2496,6 +2496,56 @@
               },
               "required": [
                 "pid"
+              ]
+            }
+          }
+        },
+        {
+          "group": "window",
+          "group_name": "Window 窗口",
+          "name": "EnumVm",
+          "signature": "EnumVm(with_config) → (ret)",
+          "python_example": "op.EnumVm(with_config)  # → (ret)",
+          "python_ctypes_name": "enum_vm",
+          "in_ctypes_binding": true,
+          "description": "枚举本机 VMware 虚拟机（2026-12-09）。\nwith_config : true 时读 vmx 配置补 displayName / VNC 地址（碰磁盘，慢）\nret 是 JSON 数组：[{\"hwnd\",\"pid\",\"name\",\"vmxPath\",\"vncAddr\",\"captureName\",\"vmId\"}]",
+          "params": [
+            {
+              "name": "with_config",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": ""
+            },
+            {
+              "name": "ret",
+              "type": "std::wstring&",
+              "dir": "out",
+              "json_type": "string",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns": [
+            {
+              "name": "ret",
+              "type": "std::wstring&",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns_summary": "ret: 1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）",
+          "tool_schema": {
+            "name": "EnumVm",
+            "description": "枚举本机 VMware 虚拟机（2026-12-09）。\nwith_config : true 时读 vmx 配置补 displayName / VNC 地址（碰磁盘，慢）\nret 是 JSON 数组：[{\"hwnd\",\"pid\",\"name\",\"vmxPath\",\"vncAddr\",\"captureName\",\"vmId\"}]",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "with_config": {
+                  "type": "number",
+                  "description": "long"
+                }
+              },
+              "required": [
+                "with_config"
               ]
             }
           }
@@ -7984,6 +8034,92 @@
         {
           "group": "binding",
           "group_name": "Binding 后台绑定",
+          "name": "SetFakeActive",
+          "signature": "SetFakeActive(mode) → (ret)",
+          "python_example": "op.SetFakeActive(mode)  # → (ret)",
+          "python_ctypes_name": "set_fake_active",
+          "in_ctypes_binding": true,
+          "description": "窗口假激活（对应 dx.public.fake.window.min）。只对 dx 鼠标/键盘绑定有效。\nmode=1 时目标进程内的 Hook 会吞掉 WM_SIZE(SIZE_MINIMIZED)，把 WM_ACTIVATE/\nWM_ACTIVATEAPP/WM_NCACTIVATE 的失活改写成激活，让\"后台才停渲染/停音频\"的程序\n维持工作。mode=0 关闭。会话级配置：解绑不清空，下次 dx 绑定后自动下发。\nret=1 配置已记录（没有生效中的 dx 输入绑定时仅记录，下次绑定自动下发）；\nret=0 mode 非法或下发到目标进程 Hook 失败。",
+          "params": [
+            {
+              "name": "mode",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": ""
+            },
+            {
+              "name": "ret",
+              "type": "long*",
+              "dir": "out",
+              "json_type": "string",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns": [
+            {
+              "name": "ret",
+              "type": "long*",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns_summary": "ret: 1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）",
+          "tool_schema": {
+            "name": "SetFakeActive",
+            "description": "窗口假激活（对应 dx.public.fake.window.min）。只对 dx 鼠标/键盘绑定有效。\nmode=1 时目标进程内的 Hook 会吞掉 WM_SIZE(SIZE_MINIMIZED)，把 WM_ACTIVATE/\nWM_ACTIVATEAPP/WM_NCACTIVATE 的失活改写成激活，让\"后台才停渲染/停音频\"的程序\n维持工作。mode=0 关闭。会话级配置：解绑不清空，下次 dx 绑定后自动下发。\nret=1 配置已记录（没有生效中的 dx 输入绑定时仅记录，下次绑定自动下发）；\nret=0 mode 非法或下发到目标进程 Hook 失败。",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "mode": {
+                  "type": "number",
+                  "description": "long"
+                }
+              },
+              "required": [
+                "mode"
+              ]
+            }
+          }
+        },
+        {
+          "group": "binding",
+          "group_name": "Binding 后台绑定",
+          "name": "GetFakeActive",
+          "signature": "GetFakeActive() → (ret)",
+          "python_example": "op.GetFakeActive()  # → (ret)",
+          "python_ctypes_name": "get_fake_active",
+          "in_ctypes_binding": true,
+          "description": "返回当前假激活开关（0/1）。",
+          "params": [
+            {
+              "name": "ret",
+              "type": "long*",
+              "dir": "out",
+              "json_type": "string",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns": [
+            {
+              "name": "ret",
+              "type": "long*",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns_summary": "ret: 1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）",
+          "tool_schema": {
+            "name": "GetFakeActive",
+            "description": "返回当前假激活开关（0/1）。",
+            "parameters": {
+              "type": "object",
+              "properties": {},
+              "required": []
+            }
+          }
+        },
+        {
+          "group": "binding",
+          "group_name": "Binding 后台绑定",
           "name": "GetBindWindow",
           "signature": "GetBindWindow() → (ret)",
           "python_example": "op.GetBindWindow()  # → (ret)",
@@ -8185,6 +8321,54 @@
           "tool_schema": {
             "name": "GetCursorShape",
             "description": "获取当前鼠标形状: visible,hash,width,height,hotX,hotY.",
+            "parameters": {
+              "type": "object",
+              "properties": {},
+              "required": []
+            }
+          }
+        },
+        {
+          "group": "input",
+          "group_name": "Input 键鼠输入",
+          "name": "GetCursorSpot",
+          "signature": "GetCursorSpot() → (retstr, ret)",
+          "python_example": "op.GetCursorSpot()  # → (retstr, ret)",
+          "python_ctypes_name": "get_cursor_spot",
+          "in_ctypes_binding": true,
+          "description": "获取当前鼠标光标热点坐标（相对光标图像左上角）。输出 \"hotX,hotY\"；不可见/失败输出空串且 ret=0。\n语义同 GetCursorShape 的第 5、6 个字段，但无需自己切分字符串。",
+          "params": [
+            {
+              "name": "retstr",
+              "type": "std::wstring&",
+              "dir": "out",
+              "json_type": "string",
+              "doc": "出参：字符串结果"
+            },
+            {
+              "name": "ret",
+              "type": "long*",
+              "dir": "out",
+              "json_type": "string",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns": [
+            {
+              "name": "retstr",
+              "type": "std::wstring&",
+              "doc": "出参：字符串结果"
+            },
+            {
+              "name": "ret",
+              "type": "long*",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns_summary": "retstr: 出参：字符串结果；ret: 1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）",
+          "tool_schema": {
+            "name": "GetCursorSpot",
+            "description": "获取当前鼠标光标热点坐标（相对光标图像左上角）。输出 \"hotX,hotY\"；不可见/失败输出空串且 ret=0。\n语义同 GetCursorShape 的第 5、6 个字段，但无需自己切分字符串。",
             "parameters": {
               "type": "object",
               "properties": {},
@@ -12594,6 +12778,202 @@
               "required": [
                 "x",
                 "y"
+              ]
+            }
+          }
+        },
+        {
+          "group": "image",
+          "group_name": "Image 图色",
+          "name": "GetAveRGB",
+          "signature": "GetAveRGB(x1, y1, x2, y2) → (retstr, ret)",
+          "python_example": "op.GetAveRGB(x1, y1, x2, y2)  # → (retstr, ret)",
+          "python_ctypes_name": "get_ave_rgb",
+          "in_ctypes_binding": true,
+          "description": "区域平均色（RGB 各分量算术平均）。输出 \"RRGGBB\"；区域为空/截图失败输出空串且 ret=0。\n与 GetColor 的区别：GetColor 取单点，本函数对整块做算术平均，适合判断\"大面积底色\"。",
+          "params": [
+            {
+              "name": "x1",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "区域左上角横坐标（物理像素；绑定窗口后为客户区坐标系）"
+            },
+            {
+              "name": "y1",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "区域左上角纵坐标（物理像素）"
+            },
+            {
+              "name": "x2",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "区域右下角横坐标（含）（物理像素）"
+            },
+            {
+              "name": "y2",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "区域右下角纵坐标（含）（物理像素）"
+            },
+            {
+              "name": "retstr",
+              "type": "std::wstring&",
+              "dir": "out",
+              "json_type": "string",
+              "doc": "出参：字符串结果"
+            },
+            {
+              "name": "ret",
+              "type": "long*",
+              "dir": "out",
+              "json_type": "string",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns": [
+            {
+              "name": "retstr",
+              "type": "std::wstring&",
+              "doc": "出参：字符串结果"
+            },
+            {
+              "name": "ret",
+              "type": "long*",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns_summary": "retstr: 出参：字符串结果；ret: 1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）",
+          "tool_schema": {
+            "name": "GetAveRGB",
+            "description": "区域平均色（RGB 各分量算术平均）。输出 \"RRGGBB\"；区域为空/截图失败输出空串且 ret=0。\n与 GetColor 的区别：GetColor 取单点，本函数对整块做算术平均，适合判断\"大面积底色\"。",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "x1": {
+                  "type": "number",
+                  "description": "区域左上角横坐标（物理像素；绑定窗口后为客户区坐标系）"
+                },
+                "y1": {
+                  "type": "number",
+                  "description": "区域左上角纵坐标（物理像素）"
+                },
+                "x2": {
+                  "type": "number",
+                  "description": "区域右下角横坐标（含）（物理像素）"
+                },
+                "y2": {
+                  "type": "number",
+                  "description": "区域右下角纵坐标（含）（物理像素）"
+                }
+              },
+              "required": [
+                "x1",
+                "y1",
+                "x2",
+                "y2"
+              ]
+            }
+          }
+        },
+        {
+          "group": "image",
+          "group_name": "Image 图色",
+          "name": "GetAveHSV",
+          "signature": "GetAveHSV(x1, y1, x2, y2) → (retstr, ret)",
+          "python_example": "op.GetAveHSV(x1, y1, x2, y2)  # → (retstr, ret)",
+          "python_ctypes_name": "get_ave_hsv",
+          "in_ctypes_binding": true,
+          "description": "区域平均色 + HSV 分量。retstr 形如 \"RRGGBB,hhh,sss,vvv\"（h 0~359、s/v 0~100）。\n空区域/截图失败输出空串且 ret=0。",
+          "params": [
+            {
+              "name": "x1",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "区域左上角横坐标（物理像素；绑定窗口后为客户区坐标系）"
+            },
+            {
+              "name": "y1",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "区域左上角纵坐标（物理像素）"
+            },
+            {
+              "name": "x2",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "区域右下角横坐标（含）（物理像素）"
+            },
+            {
+              "name": "y2",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "区域右下角纵坐标（含）（物理像素）"
+            },
+            {
+              "name": "retstr",
+              "type": "std::wstring&",
+              "dir": "out",
+              "json_type": "string",
+              "doc": "出参：字符串结果"
+            },
+            {
+              "name": "ret",
+              "type": "long*",
+              "dir": "out",
+              "json_type": "string",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns": [
+            {
+              "name": "retstr",
+              "type": "std::wstring&",
+              "doc": "出参：字符串结果"
+            },
+            {
+              "name": "ret",
+              "type": "long*",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns_summary": "retstr: 出参：字符串结果；ret: 1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）",
+          "tool_schema": {
+            "name": "GetAveHSV",
+            "description": "区域平均色 + HSV 分量。retstr 形如 \"RRGGBB,hhh,sss,vvv\"（h 0~359、s/v 0~100）。\n空区域/截图失败输出空串且 ret=0。",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "x1": {
+                  "type": "number",
+                  "description": "区域左上角横坐标（物理像素；绑定窗口后为客户区坐标系）"
+                },
+                "y1": {
+                  "type": "number",
+                  "description": "区域左上角纵坐标（物理像素）"
+                },
+                "x2": {
+                  "type": "number",
+                  "description": "区域右下角横坐标（含）（物理像素）"
+                },
+                "y2": {
+                  "type": "number",
+                  "description": "区域右下角纵坐标（含）（物理像素）"
+                }
+              },
+              "required": [
+                "x1",
+                "y1",
+                "x2",
+                "y2"
               ]
             }
           }
@@ -18583,6 +18963,56 @@
               "required": [
                 "idx",
                 "file_name"
+              ]
+            }
+          }
+        },
+        {
+          "group": "ocr",
+          "group_name": "OCR 文字识别",
+          "name": "EnableShareDict",
+          "signature": "EnableShareDict(name) → (ret)",
+          "python_example": "op.EnableShareDict(name)  # → (ret)",
+          "python_ctypes_name": "enable_share_dict",
+          "in_ctypes_binding": true,
+          "description": "共享字库（2026-12-09，对齐 dx 的 EnableShareDict）。\n打开后，本进程 SetDict 读到 OP 二进制 .dict 会把**文件原始字节**发布到命名共享内存\n（Local\\）；其他进程调用同一个 EnableShareDict(name) 后再 SetDict 同一字库文件，\n直接从共享段反序列化，跳过磁盘读与格式探测（万条库实测 200~600ms → <20ms）。\nname 为空 → 关闭共享；非法名字（空、控制字符）→ 返回 0。\nret = 1 开启 / 0 关闭或名字非法。\n注意：只共享 OP 二进制字库（.dict）；大漠文本字库体量小、格式不唯一，不参与共享。",
+          "params": [
+            {
+              "name": "name",
+              "type": "const wchar_t*",
+              "dir": "in",
+              "json_type": "string",
+              "doc": ""
+            },
+            {
+              "name": "ret",
+              "type": "long*",
+              "dir": "out",
+              "json_type": "string",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns": [
+            {
+              "name": "ret",
+              "type": "long*",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns_summary": "ret: 1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）",
+          "tool_schema": {
+            "name": "EnableShareDict",
+            "description": "共享字库（2026-12-09，对齐 dx 的 EnableShareDict）。\n打开后，本进程 SetDict 读到 OP 二进制 .dict 会把**文件原始字节**发布到命名共享内存\n（Local\\）；其他进程调用同一个 EnableShareDict(name) 后再 SetDict 同一字库文件，\n直接从共享段反序列化，跳过磁盘读与格式探测（万条库实测 200~600ms → <20ms）。\nname 为空 → 关闭共享；非法名字（空、控制字符）→ 返回 0。\nret = 1 开启 / 0 关闭或名字非法。\n注意：只共享 OP 二进制字库（.dict）；大漠文本字库体量小、格式不唯一，不参与共享。",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "const wchar_t*"
+                }
+              },
+              "required": [
+                "name"
               ]
             }
           }
@@ -25272,6 +25702,406 @@
               "type": "object",
               "properties": {},
               "required": []
+            }
+          }
+        },
+        {
+          "group": "ocr",
+          "group_name": "OCR 文字识别",
+          "name": "FindStrWithFont",
+          "signature": "FindStrWithFont(x1, y1, x2, y2, text, font_name, size, color, sim) → (ret, ret, ret, ret_xs)",
+          "python_example": "op.FindStrWithFont(x1, y1, x2, y2, text, font_name, size, color, sim)  # → (ret, ret, ret, ret_xs)",
+          "python_ctypes_name": "find_str_with_font",
+          "in_ctypes_binding": true,
+          "description": "============================================================================\n【2026-12-09 增强】FindStrWithFont：免建字库的\"按字体找字\"\n============================================================================\n用 GDI 把 text 里每个字符按 font_name/size 渲染成二值点阵，临时组成字库，\n再在截图区域上做字库匹配，找到 text 在屏幕上的位置。适合\"知道字体却懒得取模\"的场景。\n参数：\nx1,y1,x2,y2 搜索区域（屏幕坐标，与 FindStr 同语义，支持负宽/负高方向）\ntext 要找的字符串（支持 UTF-16；多个字符会逐字建条）\nfont_name 字体名，如 L\"宋体\" / L\"Microsoft YaHei\" / L\"Arial\"\nsize 字号（像素高度，CreateFont 的 nHeight 取负值 → 字符格高度）\ncolor 颜色描述，与 FindStr 的 color 同语义（\"\" = 不按颜色过滤）\nsim 相似度 0~1（1 回退 0.7），按位误差容限 = (1-sim)*w*h\n粗体/斜体 由 weight/italic 控制（weight 400=常规 700=粗体）\n返回：retx/rety = 命中左上角（屏幕坐标）；ret = 命中序号（0=第一个字符位置，\n-1=未找到）；ret_xs 返回**每一个字符**的命中坐标 \"cx,cy|...\"（便于逐字点验）。\n⚠️ 已知约束（实测结论，使用时务必知悉）：\n1. 匹配是**像素级点阵比对**，对 DPI 缩放/子像素抗锯齿/半透明合成敏感。\n同机同事的窗口最稳；跨 DPI 屏或 ClearType 渲染需调大 sim 容忍误差。\n2. 字号以**字符实际像素高为准**，不是磅值。若屏幕字高非整数，请用\nsize_tolerance 允许 ±N 像素的高度档（默认 1，即试 size-1/size/size+1）。\n3. 颜色过滤生效于二值化阶段，与 FindStr 完全一致（同样受 _binary_preprocess 影响）。",
+          "params": [
+            {
+              "name": "x1",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "区域左上角横坐标（物理像素；绑定窗口后为客户区坐标系）"
+            },
+            {
+              "name": "y1",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "区域左上角纵坐标（物理像素）"
+            },
+            {
+              "name": "x2",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "区域右下角横坐标（含）（物理像素）"
+            },
+            {
+              "name": "y2",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "区域右下角纵坐标（含）（物理像素）"
+            },
+            {
+              "name": "text",
+              "type": "const wchar_t*",
+              "dir": "in",
+              "json_type": "string",
+              "doc": ""
+            },
+            {
+              "name": "font_name",
+              "type": "const wchar_t*",
+              "dir": "in",
+              "json_type": "string",
+              "doc": ""
+            },
+            {
+              "name": "size",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "数据长度（字节）"
+            },
+            {
+              "name": "color",
+              "type": "const wchar_t*",
+              "dir": "in",
+              "json_type": "string",
+              "doc": "RGB hex RRGGBB（如 FF0000=红），全库统一此格式（找色/多点/找图透明色/OCR 背景色/Draw 标注同一解析入口，GetColor 输出亦同）；- 后为偏色容差（如 9f2e3f-303030，非背景色）；@ 开头为背景色模式（命中像素置 0，反白字场景）；唯一例外：CvInRange 的 lower/upper 按 color_space 声明的通道序（BGR/HSV/gray）"
+            },
+            {
+              "name": "sim",
+              "type": "double",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "相似度 0~1（越大越严格）；找色系 sim<0 钳为 1.0，OCR/找字系回退 0.7"
+            },
+            {
+              "name": "retx",
+              "type": "long*",
+              "dir": "out",
+              "json_type": "string",
+              "doc": ""
+            },
+            {
+              "name": "rety",
+              "type": "long*",
+              "dir": "out",
+              "json_type": "string",
+              "doc": ""
+            },
+            {
+              "name": "ret",
+              "type": "long*",
+              "dir": "out",
+              "json_type": "string",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            },
+            {
+              "name": "ret_xs",
+              "type": "std::wstring&",
+              "dir": "out",
+              "json_type": "string",
+              "doc": ""
+            }
+          ],
+          "returns": [
+            {
+              "name": "ret",
+              "type": "long*",
+              "doc": ""
+            },
+            {
+              "name": "ret",
+              "type": "long*",
+              "doc": ""
+            },
+            {
+              "name": "ret",
+              "type": "long*",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            },
+            {
+              "name": "ret_xs",
+              "type": "std::wstring&",
+              "doc": ""
+            }
+          ],
+          "returns_summary": "ret: 1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）",
+          "tool_schema": {
+            "name": "FindStrWithFont",
+            "description": "============================================================================\n【2026-12-09 增强】FindStrWithFont：免建字库的\"按字体找字\"\n============================================================================\n用 GDI 把 text 里每个字符按 font_name/size 渲染成二值点阵，临时组成字库，\n再在截图区域上做字库匹配，找到 text 在屏幕上的位置。适合\"知道字体却懒得取模\"的场景。\n参数：\nx1,y1,x2,y2 搜索区域（屏幕坐标，与 FindStr 同语义，支持负宽/负高方向）\ntext 要找的字符串（支持 UTF-16；多个字符会逐字建条）\nfont_name 字体名，如 L\"宋体\" / L\"Microsoft YaHei\" / L\"Arial\"\nsize 字号（像素高度，CreateFont 的 nHeight 取负值 → 字符格高度）\ncolor 颜色描述，与 FindStr 的 color 同语义（\"\" = 不按颜色过滤）\nsim 相似度 0~1（1 回退 0.7），按位误差容限 = (1-sim)*w*h\n粗体/斜体 由 weight/italic 控制（weight 400=常规 700=粗体）\n返回：retx/rety = 命中左上角（屏幕坐标）；ret = 命中序号（0=第一个字符位置，\n-1=未找到）；ret_xs 返回**每一个字符**的命中坐标 \"cx,cy|...\"（便于逐字点验）。\n⚠️ 已知约束（实测结论，使用时务必知悉）：\n1. 匹配是**像素级点阵比对**，对 DPI 缩放/子像素抗锯齿/半透明合成敏感。\n同机同事的窗口最稳；跨 DPI 屏或 ClearType 渲染需调大 sim 容忍误差。\n2. 字号以**字符实际像素高为准**，不是磅值。若屏幕字高非整数，请用\nsize_tolerance 允许 ±N 像素的高度档（默认 1，即试 size-1/size/size+1）。\n3. 颜色过滤生效于二值化阶段，与 FindStr 完全一致（同样受 _binary_preprocess 影响）。",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "x1": {
+                  "type": "number",
+                  "description": "区域左上角横坐标（物理像素；绑定窗口后为客户区坐标系）"
+                },
+                "y1": {
+                  "type": "number",
+                  "description": "区域左上角纵坐标（物理像素）"
+                },
+                "x2": {
+                  "type": "number",
+                  "description": "区域右下角横坐标（含）（物理像素）"
+                },
+                "y2": {
+                  "type": "number",
+                  "description": "区域右下角纵坐标（含）（物理像素）"
+                },
+                "text": {
+                  "type": "string",
+                  "description": "const wchar_t*"
+                },
+                "font_name": {
+                  "type": "string",
+                  "description": "const wchar_t*"
+                },
+                "size": {
+                  "type": "number",
+                  "description": "数据长度（字节）"
+                },
+                "color": {
+                  "type": "string",
+                  "description": "RGB hex RRGGBB（如 FF0000=红），全库统一此格式（找色/多点/找图透明色/OCR 背景色/Draw 标注同一解析入口，GetColor 输出亦同）；- 后为偏色容差（如 9f2e3f-303030，非背景色）；@ 开头为背景色模式（命中像素置 0，反白字场景）；唯一例外：CvInRange 的 lower/upper 按 color_space 声明的通道序（BGR/HSV/gray）"
+                },
+                "sim": {
+                  "type": "number",
+                  "description": "相似度 0~1（越大越严格）；找色系 sim<0 钳为 1.0，OCR/找字系回退 0.7"
+                }
+              },
+              "required": [
+                "x1",
+                "y1",
+                "x2",
+                "y2",
+                "text",
+                "font_name",
+                "size",
+                "color",
+                "sim"
+              ]
+            }
+          }
+        },
+        {
+          "group": "ocr",
+          "group_name": "OCR 文字识别",
+          "name": "FindStrWithFontEx",
+          "signature": "FindStrWithFontEx(x1, y1, x2, y2, text, font_name, size, weight, italic, size_tolerance, color, sim) → (ret, ret, ret, ret_xs)",
+          "python_example": "op.FindStrWithFontEx(x1, y1, x2, y2, text, font_name, size, weight, italic, size_tolerance, color, sim)  # → (ret, ret, ret, ret_xs)",
+          "python_ctypes_name": "find_str_with_font_ex",
+          "in_ctypes_binding": true,
+          "description": "FindStrWithFont 的可选参数版：weight=400(常规)/700(粗体)，italic=0/1，\nsize_tolerance=字号像素高度容差档数（0=只试精确 size，1=±1，2=±2…上限 8）。",
+          "params": [
+            {
+              "name": "x1",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "区域左上角横坐标（物理像素；绑定窗口后为客户区坐标系）"
+            },
+            {
+              "name": "y1",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "区域左上角纵坐标（物理像素）"
+            },
+            {
+              "name": "x2",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "区域右下角横坐标（含）（物理像素）"
+            },
+            {
+              "name": "y2",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "区域右下角纵坐标（含）（物理像素）"
+            },
+            {
+              "name": "text",
+              "type": "const wchar_t*",
+              "dir": "in",
+              "json_type": "string",
+              "doc": ""
+            },
+            {
+              "name": "font_name",
+              "type": "const wchar_t*",
+              "dir": "in",
+              "json_type": "string",
+              "doc": ""
+            },
+            {
+              "name": "size",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "数据长度（字节）"
+            },
+            {
+              "name": "weight",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": ""
+            },
+            {
+              "name": "italic",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": ""
+            },
+            {
+              "name": "size_tolerance",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": ""
+            },
+            {
+              "name": "color",
+              "type": "const wchar_t*",
+              "dir": "in",
+              "json_type": "string",
+              "doc": "RGB hex RRGGBB（如 FF0000=红），全库统一此格式（找色/多点/找图透明色/OCR 背景色/Draw 标注同一解析入口，GetColor 输出亦同）；- 后为偏色容差（如 9f2e3f-303030，非背景色）；@ 开头为背景色模式（命中像素置 0，反白字场景）；唯一例外：CvInRange 的 lower/upper 按 color_space 声明的通道序（BGR/HSV/gray）"
+            },
+            {
+              "name": "sim",
+              "type": "double",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "相似度 0~1（越大越严格）；找色系 sim<0 钳为 1.0，OCR/找字系回退 0.7"
+            },
+            {
+              "name": "retx",
+              "type": "long*",
+              "dir": "out",
+              "json_type": "string",
+              "doc": ""
+            },
+            {
+              "name": "rety",
+              "type": "long*",
+              "dir": "out",
+              "json_type": "string",
+              "doc": ""
+            },
+            {
+              "name": "ret",
+              "type": "long*",
+              "dir": "out",
+              "json_type": "string",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            },
+            {
+              "name": "ret_xs",
+              "type": "std::wstring&",
+              "dir": "out",
+              "json_type": "string",
+              "doc": ""
+            }
+          ],
+          "returns": [
+            {
+              "name": "ret",
+              "type": "long*",
+              "doc": ""
+            },
+            {
+              "name": "ret",
+              "type": "long*",
+              "doc": ""
+            },
+            {
+              "name": "ret",
+              "type": "long*",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            },
+            {
+              "name": "ret_xs",
+              "type": "std::wstring&",
+              "doc": ""
+            }
+          ],
+          "returns_summary": "ret: 1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）",
+          "tool_schema": {
+            "name": "FindStrWithFontEx",
+            "description": "FindStrWithFont 的可选参数版：weight=400(常规)/700(粗体)，italic=0/1，\nsize_tolerance=字号像素高度容差档数（0=只试精确 size，1=±1，2=±2…上限 8）。",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "x1": {
+                  "type": "number",
+                  "description": "区域左上角横坐标（物理像素；绑定窗口后为客户区坐标系）"
+                },
+                "y1": {
+                  "type": "number",
+                  "description": "区域左上角纵坐标（物理像素）"
+                },
+                "x2": {
+                  "type": "number",
+                  "description": "区域右下角横坐标（含）（物理像素）"
+                },
+                "y2": {
+                  "type": "number",
+                  "description": "区域右下角纵坐标（含）（物理像素）"
+                },
+                "text": {
+                  "type": "string",
+                  "description": "const wchar_t*"
+                },
+                "font_name": {
+                  "type": "string",
+                  "description": "const wchar_t*"
+                },
+                "size": {
+                  "type": "number",
+                  "description": "数据长度（字节）"
+                },
+                "weight": {
+                  "type": "number",
+                  "description": "long"
+                },
+                "italic": {
+                  "type": "number",
+                  "description": "long"
+                },
+                "size_tolerance": {
+                  "type": "number",
+                  "description": "long"
+                },
+                "color": {
+                  "type": "string",
+                  "description": "RGB hex RRGGBB（如 FF0000=红），全库统一此格式（找色/多点/找图透明色/OCR 背景色/Draw 标注同一解析入口，GetColor 输出亦同）；- 后为偏色容差（如 9f2e3f-303030，非背景色）；@ 开头为背景色模式（命中像素置 0，反白字场景）；唯一例外：CvInRange 的 lower/upper 按 color_space 声明的通道序（BGR/HSV/gray）"
+                },
+                "sim": {
+                  "type": "number",
+                  "description": "相似度 0~1（越大越严格）；找色系 sim<0 钳为 1.0，OCR/找字系回退 0.7"
+                }
+              },
+              "required": [
+                "x1",
+                "y1",
+                "x2",
+                "y2",
+                "text",
+                "font_name",
+                "size",
+                "weight",
+                "italic",
+                "size_tolerance",
+                "color",
+                "sim"
+              ]
             }
           }
         },

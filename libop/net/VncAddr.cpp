@@ -29,6 +29,43 @@ namespace op::net {
 
 namespace {
 
+// JSON 字符串转义。Windows 路径必然带 '\'，不转义会让外部 JSON 解析器把 \V 之类
+// 当成非法转义而整段解析失败（实测 Python json.loads 直接抛 Invalid \escape）。
+// 控制字符按 JSON 规范转成 \u00XX。
+std::wstring json_escape(const std::wstring &text) {
+    std::wstring out;
+    out.reserve(text.size() + 8);
+    for (wchar_t ch : text) {
+        switch (ch) {
+        case L'\\':
+            out += L"\\\\";
+            break;
+        case L'"':
+            out += L"\\\"";
+            break;
+        case L'\n':
+            out += L"\\n";
+            break;
+        case L'\r':
+            out += L"\\r";
+            break;
+        case L'\t':
+            out += L"\\t";
+            break;
+        default:
+            if (ch < 0x20) {
+                wchar_t buf[8];
+                swprintf_s(buf, L"\\u%04x", static_cast<unsigned>(ch));
+                out += buf;
+            } else {
+                out.push_back(ch);
+            }
+            break;
+        }
+    }
+    return out;
+}
+
 // 取进程可执行文件名（小写，无路径）。失败返回空。
 std::wstring process_exe_name(DWORD pid) {
     op::win32::unique_handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
@@ -401,10 +438,10 @@ std::wstring VmInstance::ToJson() const {
     s += L"\"hwnd\":" + std::wstring(buf) + L",";
     swprintf_s(buf, L"%lu", pid);
     s += L"\"pid\":" + std::wstring(buf) + L",";
-    s += L"\"name\":\"" + name + L"\",";
-    s += L"\"vmxPath\":\"" + vmx_path + L"\",";
-    s += L"\"vncAddr\":\"" + vnc_addr + L"\",";
-    s += L"\"captureName\":\"" + capture_name + L"\",";
+    s += L"\"name\":\"" + json_escape(name) + L"\",";
+    s += L"\"vmxPath\":\"" + json_escape(vmx_path) + L"\",";
+    s += L"\"vncAddr\":\"" + json_escape(vnc_addr) + L"\",";
+    s += L"\"captureName\":\"" + json_escape(capture_name) + L"\",";
     swprintf_s(buf, L"%lu", vm_id);
     s += L"\"vmId\":" + std::wstring(buf);
     s += L"}";

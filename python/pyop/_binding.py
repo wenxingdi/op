@@ -242,6 +242,12 @@ class Op(object):
     def GetProcessInfo(self, pid):
         return _pyop.Op_GetProcessInfo(self, pid)
 
+    def VncFindAddr(self, hwnd, pid, ports, prefer):
+        return _pyop.Op_VncFindAddr(self, hwnd, pid, ports, prefer)
+
+    def EnumVm(self, with_config):
+        return _pyop.Op_EnumVm(self, with_config)
+
     def GetSpecialWindow(self, flag):
         return _pyop.Op_GetSpecialWindow(self, flag)
 
@@ -545,6 +551,12 @@ class Op(object):
     def GetDxAttr(self):
         return _pyop.Op_GetDxAttr(self)
 
+    def SetFakeActive(self, mode):
+        return _pyop.Op_SetFakeActive(self, mode)
+
+    def GetFakeActive(self):
+        return _pyop.Op_GetFakeActive(self)
+
     def GetBindWindow(self):
         return _pyop.Op_GetBindWindow(self)
 
@@ -559,6 +571,9 @@ class Op(object):
 
     def GetCursorShape(self):
         return _pyop.Op_GetCursorShape(self)
+
+    def GetCursorSpot(self):
+        return _pyop.Op_GetCursorSpot(self)
 
     def GetCursorImage(self):
         return _pyop.Op_GetCursorImage(self)
@@ -754,6 +769,12 @@ class Op(object):
 
     def GetColor(self, x, y):
         return _pyop.Op_GetColor(self, x, y)
+
+    def GetAveRGB(self, x1, y1, x2, y2):
+        return _pyop.Op_GetAveRGB(self, x1, y1, x2, y2)
+
+    def GetAveHSV(self, x1, y1, x2, y2):
+        return _pyop.Op_GetAveHSV(self, x1, y1, x2, y2)
 
     def Hex2RGB(self, color):
         return _pyop.Op_Hex2RGB(self, color)
@@ -1034,6 +1055,9 @@ class Op(object):
     def SetDict(self, idx, file_name):
         return _pyop.Op_SetDict(self, idx, file_name)
 
+    def EnableShareDict(self, name):
+        return _pyop.Op_EnableShareDict(self, name)
+
     def GetDict(self, idx, font_index):
         return _pyop.Op_GetDict(self, idx, font_index)
 
@@ -1246,6 +1270,12 @@ class Op(object):
 
     def OcrLastProfile(self):
         return _pyop.Op_OcrLastProfile(self)
+
+    def FindStrWithFont(self, x1, y1, x2, y2, text, font_name, size, color, sim):
+        return _pyop.Op_FindStrWithFont(self, x1, y1, x2, y2, text, font_name, size, color, sim)
+
+    def FindStrWithFontEx(self, x1, y1, x2, y2, text, font_name, size, weight, italic, size_tolerance, color, sim):
+        return _pyop.Op_FindStrWithFontEx(self, x1, y1, x2, y2, text, font_name, size, weight, italic, size_tolerance, color, sim)
 
     def OcrAuto(self, x1, y1, x2, y2, sim):
         return _pyop.Op_OcrAuto(self, x1, y1, x2, y2, sim)

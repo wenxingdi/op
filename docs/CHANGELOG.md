@@ -3,6 +3,157 @@
 > 基线：上游 0.4.8.3（6d6b285，2026-07-07）。以下为本仓库自有迭代记录。
 > 位置：`docs/CHANGELOG.md`（已纳入版本库，每次 fix/feat 提交后追加）；`doc2/CHANGELOG.md` 为历史副本（doc2/ 在 .gitignore）。
 
+### 2026-12-10 第七十二批（feat：dx 插件功能增强规划全量落地 —— 8 组新能力 + dx 注入 + VNC 远程绑定）
+
+依据 `workbench/dx_plugin/功能增强规划.md`（对照大漠 dx 插件补齐），本批把规划里除 `@nodet`（已存在）外的
+全部条目落地，分 8 个子提交逐批构建 + 分域回归，最后跑一次全量。**统一口径**：新能力一律五层齐备
+（C++ `op::Op` → C ABI `OP_CALL` → COM DISPID → Python ctypes → SWIG），并用 `dumpbin /exports` 确认
+C 导出是**裸名**；每条都做了反向验证（故意把判据改错 → 用例必须红）。
+
+| 子提交 | 能力 | 入口 |
+|---|---|---|
+| `9d36138` | 区域平均色 / 光标热点 | `GetAveRGB` / `GetAveHSV` / `GetCursorSpot`，COM 569~571 |
+| `1a5485b` | 免字库按字体找字 | `FindStrWithFont` / `FindStrWithFontEx`，COM 572/573 |
+| `ce2623b` | VNC 地址自动发现 + VMware 枚举 | `VncFindAddr` / `EnumVm`，COM 574/575 |
+| `521ec20` | 共享字库（跨进程） | `EnableShareDict`，COM 576 |
+| `b17cadb` | VMware 绑定 | `RDT_VMWARE`，display/mouse/keypad 均可用 `vmware[.grab=auto\|click\|none]` |
+| `2596d52` | 窗口假激活 | `SetFakeActive` / `GetFakeActive`，COM 577/578 |
+| `48a4b09` | OCR DirectML GPU 加速 | `--device=N`（cpu/-1 = CPU，0..64 = DML） |
+| `3fb004a` | dx 注入方式可选 + VNC 绑定 | `dx.d3d9\|dx.inject=remote\|winhook`；`vnc://[user:pass@]host:port[?enc=..]`，`RDT_VNC` |
+
+#### 1. 窗口假激活 `SetFakeActive`（阶段一 #5.2）
+
+对应大漠 dx 的 `dx.public.fake.window.min`：目标程序靠 `WM_SIZE(SIZE_MINIMIZED)` / `WM_ACTIVATE` /
+`WM_ACTIVATEAPP` / `WM_NCACTIVATE` 判定"我在后台"从而停渲染、停音频时，在注入的输入 Hook 里改写这几个
+信号让它维持工作；真实窗口状态不变。
+
+- `libop/hook/FakeActiveRule.{h,cpp}`：纯判定函数 `decideFakeActive`，只依赖 `<Windows.h>`，
+  **实现与测试共用同一份逻辑**（避免"测的和跑的不是一套"）。规则：`SIZE_MINIMIZED` 吞掉；
+  `WA_INACTIVE`→`WA_ACTIVE`（HIWORD 原样）；`WM_ACTIVATEAPP(FALSE)`→`TRUE`；
+  `WM_NCACTIVATE(FALSE)`→`TRUE`（lparam 不改，-1 是"只改状态不重绘"约定）；已激活语义一律放行。
+- 会话级开关**解绑不清空**，下次 dx 绑定后自动下发。
+- `tests/fake_active_test.cpp` 8 条 + 反向验证（`SIZE_MINIMIZED` 判恒真 / 删 `WA_INACTIVE` 分支 → 如期红）。
+
+#### 2. 共享字库 `EnableShareDict`（阶段一 #2）
+
+字库在 OP 里是进程级的，跨进程（多个脚本进程、OPTool 与脚本并存）各解析一份；GB18030 全集 2~4 万条，
+每多一个进程再吃几十 MB 与一次全量解析（万条库冷读 200~600ms）。
+
+- `libop/ocr/SharedDict.{h,cpp}`：命名共享内存承载 **`.dict` 文件原始字节**（不是解析后的 `Dictionary`
+  对象 —— 后者是嵌套容器，跨进程映射要自建 arena + 偏移表；`.dict` 已是紧凑定长头 + 变长点阵，
+  反序列化远快于重复读盘）。头部 `SharedDictHeader{magic,version,payload,reserved,checksum}` 是
+  **进程间二进制契约**，FNV-1a 64 校验和拦撕裂写/并发写，校验不过一律退回本地解析。
+- `SetDict` 走共享命中快速路径：**共享永远是加速不是前置条件**，未命中/损坏回落正常路径。
+- 只共享 OP 二进制字库；大漠文本库体量小、格式不唯一，不参与。
+- `tests/shared_dict_test.cpp` 8 条。**踩坑**：先 `ReleaseSharedDict` 再开句柄时本进程是唯一持有者，
+  段会被内核销毁，`Fetch` 只会打开空的新段 → 必须**先开 keep 句柄再 Release**。
+
+#### 3. VMware 绑定（阶段一 #1）
+
+VMware 绑定不是注入游戏——游戏跑在 VM 里，本机只能摸到 VMware 这个外壳。所以它 = GDI 抓客户机画面 +
+向 VMware 窗口投递输入 + grab 策略。
+
+- `libop/net/VmwareBind.{h,cpp}`：`ParseGrabPolicy` / `GrabPolicyName` / `ShouldGrab` /
+  `ResolveCaptureWindow` / `IsVmwareFrameClass` / `IsVmwareMksClass`。**非法 `vmware.grab` 值硬失败**
+  而不是降级 auto（静默降级会让用户以为策略生效）。
+- `ResolveCaptureWindow` 必须走窗口树搜索：`VMUIFrame` 的 DC 只有工具栏，**截错窗口不会报错、只会截到
+  工具栏** → 优先 mks 系类名，回退面积最大的可见子窗口。
+- `libop/net/VmwareGrabMouse.h`：鼠标装饰器。`OpInput.cpp` 有 ~25 个鼠标入口，逐点插桩必漏，
+  漏掉的入口就是"策略看起来生效了但不一直生效"；装饰器把 grab 判定收拢一处，grab 失败**不阻断输入**。
+- `libop/base/AutomationModes.h` 加 `RDT_VMWARE = MAKE_RENDER(GDI, 5)`（归 GDI 家族用独立 flag，
+  而不是新增 `RENDER_TYPE` —— 后者要同步改三处 switch，下游按 `GET_RENDER_TYPE` 分流的代码会漏判）。
+
+#### 4. VNC 远程绑定 + dx 注入方式可选（阶段三/四）
+
+- `libop/net/vnc/`：`RfbClient`（RFB 3.8 握手/认证/帧缓冲）、`VncTransport`（TCP / WebSocket
+  `vnc+ws://`）、`VncCrypto`（DES + VNC 挑战应答，口令三种写法 URL userinfo < `pwd=`/`password=`）、
+  `VncCodec`（Raw / Hextile / ZRLE + zlib 解压）、`VncBindSpec`、`VncMouse` / `VncKeyboard`
+  （RFB PointerEvent / KeyEvent 编码）。display 模式 `vnc` → `RDT_VNC = MAKE_RENDER(VNC, 6)`，
+  输入走 `IN_DX = 3`（远程事件，不经 SendInput）。选项：`enc=raw|hextile|zrle|auto`、`fps=`、
+  `pull=0|1`、`timeout=`、`pwd=`。
+- `libop/hook/DisplayBindOptions.{h,cpp}`：display 串支持 `|`/`;` 分隔选项，
+  `dx.inject=auto|remote|winhook`。`winhook` 走 `SetWindowsHookEx(WH_GETMESSAGE)` 把同一个 DLL 随消息
+  钩子载入目标进程，**不产生"远程线程 + LoadLibrary"这组高识别度行为**。未知键/未知值一律报错
+  （拼错的 `dx.inject=wndhook` 若被静默忽略，用户看到的是"注入失败"或"能绑但截黑"，排查成本远高于拒绝绑定）。
+- 修一个真缺陷：`RfbClient` 首次收帧时按固定 4096 字节读负载，**大于该长度的原始帧会被截断/串包** →
+  改为按帧头声明长度精确读。
+
+#### 5. 免字库找字 `FindStrWithFont`（阶段五）
+
+`FindStr` 家族必须先 `FetchWord` 采字库；要"临时找一段任意文字"就得为每个字号/字重重采一遍。
+
+- `render_font_glyph`（GDI `CreateFontW` + `TextOutW` 渲染到 32bpp top-down DIB，按"BGR 任一分量非零
+  即墨水"取包围盒 → 1bit 点阵）、`build_font_dict`（按 `size±size_tolerance` 各渲染一条，去重后按
+  `(h desc, w desc, bit_cnt asc)` 排序，与 `bin_ocr` 的分组/二分假设一致）、`match_font_dict`
+  （按 `(h,w)` 分组全图滑窗逐位比对，容错上限 `(1-sim)*w*h`，右侧一列须为背景）。
+- **两处踩坑**：① `CreateDIBSection(nullptr, ...)` 的 DIB 与任何 DC 都不兼容，`DrawText` 画不出来
+  （像素全 0），必须先用屏幕 DC 建兼容 DC；且 DIB 初值未定义，要先 `FillRect` 铺底。
+  ② `CreateFontW` 对**不存在的字体名不失败**，静默回退系统默认字体（假字体名也能匹配上图里的字）→
+  用 `GetTextFaceW` 反查 GDI 实际选中的字体名，与请求名不区分大小写比对，不一致即拒绝。
+- `tests`: 5 条端到端（屏幕图由测试自己用 GDI 独立渲染，字号/位置与被测代码互不知情）+ 反向验证。
+
+#### 6. 区域平均色 / 光标热点（阶段五）
+
+`GetAveRGB` / `GetAveHSV`（`uint64` 累加防 4K 溢出；HSV 输出 `"RRGGBB,H,S,V"`，H 0~359、S/V 0~100，
+与 `OpRGB2HSV` 同口径）；`GetCursorSpot` 单独输出 `"hotX,hotY"`（复用 `CursorShape::FromSystem`，
+免调用方按逗号切分六字段）。空区域 **fail-loud 给空串而非 `000000`**。`tests/image_color_test.cpp` 6 条。
+**踩坑（memory 级）**：显示源的裸指针必须在整个使用周期内有效，测试助手若返回局部 `vector` 的地址
+会悬空并静默抓到真实桌面颜色（本次实测得到 `00A5F7`）。
+
+#### 7. VNC/VMware 自动发现（阶段二 #4/#5）
+
+- `VncFindAddr(hwnd|pid, ports, prefer)`：`GetExtendedTcpTable(TCP_TABLE_OWNER_PID_ALL)` 按 pid 过滤，
+  远端端口命中 `5900-5999|6080|8080`（spec 可配，支持区间/多分隔符）即候选；远端为 `0.0.0.0` 的
+  LISTEN 行按 `127.0.0.1` 处理（本机自建 VNC 的常见形态）；去重后按 `prefer` 排序
+  （非 loopback、590x 优先；`prefer=2` 返回全部）。
+- `EnumVm(with_config)`：ToolHelp 找 `vmware-vmx.exe` + `EnumWindows` 收 `class=VMUIFrame` 的窗口按 pid
+  配对；`with_config` 时经 `NtQueryInformationProcess(60)` 取命令行解 vmx 路径与 `-#vmid`，再读 vmx 配置的
+  `displayName` / `RemoteDisplay.vnc.enabled/port` 拼 VNC 地址。**没有 VMware 时返回 0 与 `"[]"，永不失败**
+  ——"发现即接管"的静默前置。C API 侧刻意区分：`OpVncFindAddr` 找不到返回 `nullptr`，`OpEnumVm` 永不返回 `nullptr`。
+- `tests/vnc_addr_test.cpp`。**踩坑**：`EnumVm` 的 `ToJson()` 直接拼 Windows 路径反斜杠 → 产出 `\V`
+  非法转义，Python `json.loads` 直接抛 `Invalid \escape`（消费者全解不了）。已加 `json_escape`
+  （`\ " \n \r \t` + `<0x20` 转 `\u00xx`）并留结构断言。
+
+#### 8. OCR DirectML（阶段一 #3）
+
+YOLO 早有 `--device=N`，OCR 侧完全没有 EP 选项。
+
+- `libop/onnx/DmlDevice.{h,cpp}`：`--device=` 解析（`cpu`/`CPU`/`-1` → CPU，`0..64` → DML，非数字/越界
+  一律判非法且不改 out）、`DescribeDevice`、`DmlApplyStatus` 文案；**不引 onnxruntime 头**，可被单测直接编入。
+- `libop/onnx/DmlEp.{h,cpp}`：`TryAppendDml()` 动态 `GetExecutionProviderApi("DML")` + SEH 护栏 + 失败
+  原因码，**OCR/YOLO 共用一份**（避免两处判据/日志漂移；YOLO 本地那份重复 SEH 壳已删）。
+- 非法 `--device` 值**硬失败**（不静默回 CPU）；DML 不可用时打日志回退 CPU 并继续加载
+  ——缺 DML 版 `onnxruntime.dll` 是常见部署态，不能让它把 OCR 搞挂。
+- `tests/dml_device_test.cpp` 10 条（解析矩阵 / 文案互异 / 非法值引擎加载失败 / 回退 CPU 后 OCR 仍识别）。
+
+#### 9. 绑定层补齐与文档
+
+- `swig/`（SWIG 4.4.1）重新生成 → `python/pyop/_binding.py`；`bindings/python/op/_ffi.py` 补齐 15 个
+  `OP_CALL` 原型（未声明的函数走 ctypes 默认 int 返回 → 指针被截断）；`api.py` 新增 7 个包装。
+  **`enable_share_dict` 必须用 `_call_int`**：空 name（关闭共享）与非法名都合法返回 0，
+  `_call_ok` 会把它当异常抛。
+- 更正 `include/libop.h` / `include/op_c_api.h` 里 `SetFakeActive` 的错误注释（原写"未注入 Hook 时返回 0"，
+  实际 `ret=1` 表示配置已记录）。
+
+#### 10. 验证与产物
+
+- **全量回归 800 用例 / 772 PASS / 27 SKIP / 1 FAILED**（`scripts/run_tests.ps1 -Filter
+  "-*WindowServiceTest.RunAppLaunchesShortcut" -TimeoutSec 2400`，TEMP 指工作区）。唯一 FAILED 是既有环境项
+  `HookCaptureTest.BindLoadsMissingGraphicsAndInputModulesOnDemand`（d3d9/dinput8 按需加载，素载体环境），
+  **零回归**；比较基线 685 → 800 条，新增 115 条（VNC 42 / VNC 编解码 / 地址发现 / 假激活 / 共享字库 /
+  DML / 平均色 / 字体找字）。
+- **踩坑（最重要）**：TEMP 必须写成 **Windows 路径**（`D:\...\workbench\tmp`）。MSYS bash 里
+  `export TEMP="$(pwd)/workbench/tmp"` 传下去是 `/d/AutoPro/...`，原生进程按"当前盘绝对路径"解释成
+  `D:\d\AutoPro\...`（不存在）→ 落盘类用例全红：**实测 121 条假失败**（OpenCvTest 46 / ImageColorTest 30 /
+  FileApiTest 18 / OcrEx2Test 16 …），逐条看是 `WriteBytesToFile` 返回 false，极易误诊成功能回归。
+- 产物已同步：`bin/x64/` + `bindings/python/op/bin/x64/`（`sync_op_dll.py`，sha1 校验；
+  `op_x64.dll` / `op_c_api_x64.dll` 均 53.4MB）+ OPTool `Common\Dll\` 已是同时间戳版本。
+- 接口面统计：`include/libop.h` **450** 个接口、`include/op_c_api.h` **457** 条 `OP_CALL` 声明、
+  生成器实测分组 **449** 个接口 / 参数注解 **1734/1811（95.7%）**。
+- 遗留：DirectML **GPU 路径未在真实可用 DML 设备上验证**（本机 ORT 不带 DML、换 DML 版后 append 触发 AV），
+  已验证的是"无 DML 时自动回退 CPU 且引擎继续可用"；VNC 仅对自建 RFB 服务端（Raw/Hextile/ZRLE）验到
+  像素级，未对真实 TightVNC/RealVNC 服务端做兼容性回归。
+
 ### 2026-11-27 第七十一批（docs：单 DLL 化交付收口 + 文档索引同步）
 
 **范围**：纯文档，无源码改动、无 DLL 重编；本仓库 `master` 二进制仍为共享 ORT 形态（3 文件）。
