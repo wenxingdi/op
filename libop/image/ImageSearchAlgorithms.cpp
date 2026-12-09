@@ -1,5 +1,29 @@
 // #include "stdafx.h"
 #include "ImageSearchAlgorithms.h"
+#include <intrin.h>
+#include <emmintrin.h>
+
+namespace {
+// 位图 OCR 快路径用的 popcount（MSVC 在 x64 上映射到 POPCNT 指令）
+inline int pc32(unsigned int v) {
+    return static_cast<int>(__popcnt(v));
+}
+
+// 把一个字条的点阵（word1_t::data：x 外层、y 内层、LSB 起）按列打成 32 位字。
+inline void pack_word_cols(const op::ocr::word1_t &wd, unsigned int *out) {
+    const int h = wd.info.h;
+    for (int x = 0; x < static_cast<int>(wd.info.w); ++x) {
+        unsigned int v = 0;
+        int base = x * h;
+        for (int y = 0; y < h; ++y) {
+            const int idx = base + y;
+            if ((wd.data[idx >> 3] >> (idx & 7)) & 1)
+                v |= 1u << y;
+        }
+        out[x] = v;
+    }
+}
+} // namespace
 
 #include <assert.h>
 #include <time.h>
@@ -1092,19 +1116,53 @@ long ImageSearchAlgorithms::real_match(long x, long y, ImageBin *timg, int tnorm
         return 0;
     int err = 0;
     int maxErr = static_cast<int>((1.0 - sim) * tnorm);
+    // 逐像素 SAD → SSE2 _mm_sad_epu8（每次算 16 个无符号字节的绝对差之和，结果落在两个 64 位半区）。
+    // 灰度匹配里 err 是 |差| 的累加，正好对应 U8 的 SAD 语义，无需饱和/转换，数值逐位等价。
+    // 行级早退语义保持不变（仍旧是"这一行累加完再看是否超限"）。
+    const int tw = timg->width;
+    const int tw16 = tw & ~15;
     for (int i = 0; i < timg->height; i++) {
-        auto ptr = _gray.ptr(y + i) + x;
-        auto ptr2 = timg->ptr(i);
-        for (int j = 0; j < timg->width; j++) {
-            err += abs(*ptr - *ptr2);
-            ptr++;
-            ptr2++;
+        const unsigned char *p1 = _gray.ptr(y + i) + x;
+        const unsigned char *p2 = timg->ptr(i);
+        int j = 0;
+        __m128i acc = _mm_setzero_si128();
+        for (; j < tw16; j += 16) {
+            const __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i *>(p1 + j));
+            const __m128i b = _mm_loadu_si128(reinterpret_cast<const __m128i *>(p2 + j));
+            acc = _mm_add_epi64(acc, _mm_sad_epu8(a, b));
         }
+        // 收尾：横向把两个 64 位半区拼起来落到整数
+        const __m128i lo = _mm_shuffle_epi32(acc, _MM_SHUFFLE(1, 0, 1, 0));
+        const __m128i sum64 = _mm_add_epi64(acc, lo);
+        err += static_cast<int>(_mm_cvtsi128_si64(sum64));
+        for (; j < tw; ++j)
+            err += abs(static_cast<int>(p1[j]) - static_cast<int>(p2[j]));
         if (err > maxErr)
             return 0;
     }
 
     return 1;
+}
+
+void ImageSearchAlgorithms::build_colbits() {
+    _colbits.clear();
+    _colbits_words = 0;
+    if (_binary.empty())
+        return;
+    const int w = _binary.width, hgt = _binary.height;
+    _colbits_words = (hgt + 31) >> 5;
+    _colbits.assign(static_cast<size_t>(w) * _colbits_words, 0u);
+    const unsigned char *row0 = _binary.pixels.data();
+    const int stride = w;
+    for (int y = 0; y < hgt; ++y) {
+        const unsigned char *row = row0 + static_cast<size_t>(y) * stride;
+        const int word = y >> 5;
+        const unsigned int bit = 1u << (y & 31);
+        for (int x = 0; x < w; ++x) {
+            if (row[x])
+                _colbits[static_cast<size_t>(x) * _colbits_words + word] |= bit;
+        }
+    }
 }
 
 void ImageSearchAlgorithms::record_sum(const ImageBin &gray) {
@@ -1574,6 +1632,10 @@ void ImageSearchAlgorithms::_bin_ocr(const Dictionary &dict, std::map<point_t, o
         }
     }
     dict_sz.back().first |= static_cast<int>(vword.size());
+    // 列位矩阵 + 组级打包缓存（与模糊版同一套快路径）
+    build_colbits();
+    std::vector<std::vector<unsigned int>> packed_groups(dict_sz.size());
+    std::vector<unsigned char> packed_ready(dict_sz.size(), 0);
 
     // 遍历行
     for (py = 0; py < _binary.height - h_min + 1; ++py) {
@@ -1616,11 +1678,38 @@ void ImageSearchAlgorithms::_bin_ocr(const Dictionary &dict, std::map<point_t, o
                 while (tright < eidx && vword[tright].info.bit_cnt == cnt_src)
                     ++tright;
                 int matched = 0;
+                // 快路径前置：本位置本组只算一次源列位（h<=32 / w<=64 才启用）
+                const bool fast = (h <= 32 && w <= 64);
+                unsigned int src_cols[64];
+                if (fast) {
+                    for (int cx = 0; cx < w; ++cx)
+                        src_cols[cx] = extract_col(px + cx, py, h);
+                    if (!packed_ready[k]) {
+                        auto &pk = packed_groups[k];
+                        pk.resize(static_cast<size_t>(eidx - fidx) * static_cast<size_t>(w));
+                        for (int wi2 = fidx; wi2 < eidx; ++wi2)
+                            pack_word_cols(vword[wi2], &pk[static_cast<size_t>(wi2 - fidx) * static_cast<size_t>(w)]);
+                        packed_ready[k] = 1;
+                    }
+                }
                 // match
                 tidx = tleft;
                 while (tidx < tright) {
-                    auto &it = vword[tidx++];
-                    matched = full_match(_binary, crc, it.data.data());
+                    const int wi = tidx++;
+                    auto &it = vword[wi];
+                    if (fast) {
+                        const unsigned int *wc =
+                            packed_groups[k].data() + static_cast<size_t>(wi - fidx) * static_cast<size_t>(w);
+                        int err = 0;
+                        for (int cx = 0; cx < w; ++cx) {
+                            err += pc32(src_cols[cx] ^ wc[cx]);
+                            if (err)
+                                break;
+                        }
+                        matched = (err == 0) ? 1 : 0;
+                    } else {
+                        matched = full_match(_binary, crc, it.data.data());
+                    }
                     if (matched) {
                         // final check
                         // check right col is empty/background
@@ -1693,6 +1782,10 @@ void ImageSearchAlgorithms::_bin_ocr(const Dictionary &dict, double sim, std::ma
         groups.push_back({vword[i].info.h, vword[i].info.w, i, j});
         i = j;
     }
+    // 列位矩阵：内层候选比较改走"按列 XOR + popcount"（快路径），逐像素 part_match 仍保留作兜底
+    build_colbits();
+    std::vector<std::vector<unsigned int>> packed_groups(groups.size());
+    std::vector<unsigned char> packed_ready(groups.size(), 0);
 
     // 遍历行
     for (py = 0; py < _binary.height - h_min + 1; ++py) {
@@ -1736,10 +1829,39 @@ void ImageSearchAlgorithms::_bin_ocr(const Dictionary &dict, double sim, std::ma
                                               cnt_src + error_tolerance,
                                               [](int v, const auto &wd) { return v < wd.info.bit_cnt; });
                 bool matched = false;
+                // 快路径前置：本位置本组只算一次源列位（h<=32 / w<=64 才启用）
+                const bool fast = (g.h <= 32 && g.w <= 64);
+                unsigned int src_cols[64];
+                if (fast) {
+                    for (int cx = 0; cx < g.w; ++cx)
+                        src_cols[cx] = extract_col(px + cx, py, g.h);
+                    const size_t gi = static_cast<size_t>(&g - groups.data());
+                    if (!packed_ready[gi]) {
+                        auto &pk = packed_groups[gi];
+                        pk.resize(static_cast<size_t>(g.end - g.begin) * static_cast<size_t>(g.w));
+                        for (size_t wi = g.begin; wi < g.end; ++wi)
+                            pack_word_cols(vword[wi], &pk[(wi - g.begin) * static_cast<size_t>(g.w)]);
+                        packed_ready[gi] = 1;
+                    }
+                }
                 for (auto wit = lo_it; wit != hi_it; ++wit) {
                     auto &it = *wit;
                     // match
-                    const int match_error = part_match(_binary, crc, error_tolerance, it.data.data());
+                    int match_error;
+                    if (fast) {
+                        const size_t gi = static_cast<size_t>(&g - groups.data());
+                        const unsigned int *wc = packed_groups[gi].data() +
+                                                 static_cast<size_t>(wit - vword.begin() - g.begin) * g.w;
+                        int err = 0;
+                        for (int cx = 0; cx < g.w; ++cx) {
+                            err += pc32(src_cols[cx] ^ wc[cx]);
+                            if (err > error_tolerance)
+                                break;
+                        }
+                        match_error = err;
+                    } else {
+                        match_error = part_match(_binary, crc, error_tolerance, it.data.data());
+                    }
                     if (match_error > error_tolerance)
                         continue;
                     // final check
