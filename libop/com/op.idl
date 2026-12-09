@@ -538,6 +538,14 @@ interface IOpAutomation : IDispatch
 	[id(567)] HRESULT YoloObbEx2([in] LONG x1, [in] LONG y1, [in] LONG x2, [in] LONG y2, [in] DOUBLE conf, [in] DOUBLE iou, [in] BSTR json_options, [out] BSTR* retstr, [out, retval] LONG* ret);
 	[id(568)] HRESULT YoloObbFromFileEx2([in] BSTR file_name, [in] DOUBLE conf, [in] DOUBLE iou, [in] BSTR json_options, [out] BSTR* retstr, [out, retval] LONG* ret);
 
+	// ---- 平均色 / 光标热点（2026-12-09，id 569-571）----
+	// 平均色 = 区域 RGB 各分量算术平均，用于判断大面积底色（GetColor 仍是单点取色）。
+	// GetAveHSV 输出 "RRGGBB,H,S,V"：H 0~359，S/V 0~100。
+	// GetCursorSpot 输出 "hotX,hotY"（相对光标图像左上角），语义同 GetCursorShape 的第 5、6 字段。
+	[id(569)] HRESULT GetAveRGB([in] LONG x1, [in] LONG y1, [in] LONG x2, [in] LONG y2, [out, retval] BSTR* retstr);
+	[id(570)] HRESULT GetAveHSV([in] LONG x1, [in] LONG y1, [in] LONG x2, [in] LONG y2, [out, retval] BSTR* retstr);
+	[id(571)] HRESULT GetCursorSpot([out, retval] BSTR* retstr);
+
 	// ---- 颜色转换 / 坐标过滤 / 哈希增强（2026-11-22，id 507-518）----
 	// 颜色串格式："RRGGBB"/"AARRGGBB"（可带 #/0x 前缀），6 位输入 alpha=255。
 	[id(507)] HRESULT ExcludePos([in] BSTR all_pos, [in] LONG type, [in] BSTR exclude_rects, [out] BSTR* retstr, [out, retval] LONG* ret);

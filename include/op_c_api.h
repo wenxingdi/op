@@ -368,6 +368,13 @@ OP_C_API const wchar_t *OP_CALL OpFindColorBlockEx(op_handle handle, int x1, int
                                                    const wchar_t *color, double sim, int count, int height,
                                                    int width);
 OP_C_API const wchar_t *OP_CALL OpGetColor(op_handle handle, int x, int y);
+/* 区域平均色（RGB 各分量算术平均），输出 "RRGGBB"。区域为空/截图失败返回空串，*ret=0 由 GetAveHSV 上下文使用。
+ * 适合判断大面积底色；取单点仍用 OpGetColor。 */
+OP_C_API const wchar_t *OP_CALL OpGetAveRGB(op_handle handle, int x1, int y1, int x2, int y2);
+/* 区域平均色 + HSV，输出 "RRGGBB,H,S,V"（H 0~359，S/V 0~100）。空区域/失败返回空串。 */
+OP_C_API const wchar_t *OP_CALL OpGetAveHSV(op_handle handle, int x1, int y1, int x2, int y2);
+/* 当前鼠标光标热点（相对光标图像左上角），输出 "hotX,hotY"。不可见/失败返回空串。 */
+OP_C_API const wchar_t *OP_CALL OpGetCursorSpot(op_handle handle);
 /* 颜色串（"RRGGBB"/"AARRGGBB"，可带 # 或 0x 前缀，大小写不敏感）转 RGB 分量。
  * 6 位输入 alpha 视为 255；解析失败返回 0 且各出参置 0。 */
 OP_C_API int OP_CALL OpHex2RGB(op_handle handle, const wchar_t *color, int *r, int *g, int *b);

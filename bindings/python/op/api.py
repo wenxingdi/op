@@ -1336,6 +1336,26 @@ class Op:
     def get_color(self, x: int, y: int) -> str:
         return self._call_string("OpGetColor", int(x), int(y))
 
+    def get_ave_rgb(self, x1: int, y1: int, x2: int, y2: int) -> str:
+        """区域平均色（RGB 各分量算术平均），返回 "RRGGBB"。
+
+        与 :meth:`get_color`（单点取色）互补：本方法对整块做平均，适合判断大面积底色。
+        区域为空或截图失败返回空串（区别于纯黑 "000000"）。
+        """
+        return self._call_string("OpGetAveRGB", int(x1), int(y1), int(x2), int(y2))
+
+    def get_ave_hsv(self, x1: int, y1: int, x2: int, y2: int) -> str:
+        """区域平均色 + HSV，返回 "RRGGBB,H,S,V"（H 0~359，S/V 0~100）。空区域/失败返回空串。"""
+        return self._call_string("OpGetAveHSV", int(x1), int(y1), int(x2), int(y2))
+
+    def get_cursor_spot(self) -> str:
+        """当前鼠标光标热点（相对光标图像左上角），返回 "hotX,hotY"。
+
+        语义等价于 :meth:`get_cursor_shape` 返回串的第 5、6 个字段，但无需自己切分。
+        光标不可见或无桌面会话时返回空串。
+        """
+        return self._call_string("OpGetCursorSpot")
+
     def get_color_num(self, x1: int, y1: int, x2: int, y2: int, color: str, sim: float) -> int:
         return self._call_int("OpGetColorNum", int(x1), int(y1), int(x2), int(y2), color, float(sim))
 

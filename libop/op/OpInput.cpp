@@ -228,6 +228,23 @@ void op::Op::GetCursorShape(std::wstring &ret) {
     m_context->bkproc._mouse->GetCursorShape(ret);
 }
 
+// 光标热点。复用 GetCursorShape 同一份 FromSystem 采集结果，只把 hotX/hotY 单独输出，
+// 省掉调用方自己按 ',' 切分六字段（原语义见 CursorShape::Format）。
+void op::Op::GetCursorSpot(std::wstring &retstr, long *ret) {
+    internal::set_result(ret, 0L);
+    retstr.clear();
+
+    CursorShapeInfo info;
+    if (!cursor_shape::FromSystem(info)) {
+        return; // 光标不可见 / 无桌面会话：ret 保持 0
+    }
+
+    wchar_t buf[48];
+    swprintf_s(buf, L"%ld,%ld", info.hot_x, info.hot_y);
+    retstr = buf;
+    internal::set_result(ret, 1L);
+}
+
 void op::Op::GetCursorImage(std::wstring &ret) {
     ret.clear();
     std::vector<unsigned char> bmp;

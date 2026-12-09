@@ -336,6 +336,95 @@ void op::Op::GetColor(long x, long y, std::wstring &ret) {
     ret = cr.towstr();
 }
 
+// 区域平均色。RGB 各分量做算术平均（uint64 累加，避免 4K 区域溢出）。
+// 与 GetColor 共用截图通路，区别只在于统计对象是整块而不是单点。
+void op::Op::GetAveRGB(long x1, long y1, long x2, long y2, std::wstring &retstr, long *ret) {
+    internal::set_result(ret, 0L);
+    retstr.clear();
+
+    color_t ave;
+    bool captured = false;
+    internal::with_captured_region(m_context.get(), x1, y1, x2, y2, [&]() {
+        const auto &img = m_context->image_proc._src;
+        if (img.empty())
+            return;
+        const long w = img.width, h = img.height;
+        if (w <= 0 || h <= 0)
+            return;
+        unsigned __int64 sr = 0, sg = 0, sb = 0;
+        for (long y = 0; y < h; ++y) {
+            const color_t *row = img.ptr<color_t>(y);
+            for (long x = 0; x < w; ++x) {
+                sb += row[x].b;
+                sg += row[x].g;
+                sr += row[x].r;
+            }
+        }
+        const unsigned __int64 n = static_cast<unsigned __int64>(w) * static_cast<unsigned __int64>(h);
+        if (n == 0)
+            return;
+        ave.b = static_cast<uchar>((sb + n / 2) / n);
+        ave.g = static_cast<uchar>((sg + n / 2) / n);
+        ave.r = static_cast<uchar>((sr + n / 2) / n);
+        captured = true;
+    });
+
+    if (!captured)
+        return; // 截图失败/区域为空：ret 保持 0，retstr 空串
+    retstr = ave.towstr();
+    internal::set_result(ret, 1L);
+}
+
+// RGB → HSV。h 0~359，s/v 0~100（与大漠 GetAveHSV 口径一致）。
+static void rgb_to_hsv(int r, int g, int b, int &h, int &s, int &v) {
+    const int mx = (std::max)(r, (std::max)(g, b));
+    const int mn = (std::min)(r, (std::min)(g, b));
+    const int delta = mx - mn;
+
+    v = mx * 100 / 255;
+    s = mx == 0 ? 0 : delta * 100 / mx;
+    if (delta == 0) {
+        h = 0;
+        return;
+    }
+    // 以 0~360 度计算，最后取整；通道差乘 60 前先放大，减少整数截断误差。
+    int hh;
+    if (mx == r)
+        hh = 60 * (g - b) / delta;
+    else if (mx == g)
+        hh = 120 + 60 * (b - r) / delta;
+    else
+        hh = 240 + 60 * (r - g) / delta;
+    if (hh < 0)
+        hh += 360;
+    h = hh;
+}
+
+// 区域平均色 + HSV。输出 "RRGGBB,hhh,sss,vvv"。
+void op::Op::GetAveHSV(long x1, long y1, long x2, long y2, std::wstring &retstr, long *ret) {
+    internal::set_result(ret, 0L);
+    retstr.clear();
+
+    std::wstring rgb;
+    long ok = 0;
+    GetAveRGB(x1, y1, x2, y2, rgb, &ok);
+    if (ok != 1 || rgb.size() < 6)
+        return;
+
+    // rgb 是 "RRGGBB"
+    const int r = (int)wcstol(rgb.substr(0, 2).c_str(), nullptr, 16);
+    const int g = (int)wcstol(rgb.substr(2, 2).c_str(), nullptr, 16);
+    const int b = (int)wcstol(rgb.substr(4, 2).c_str(), nullptr, 16);
+
+    int h = 0, s = 0, v = 0;
+    rgb_to_hsv(r, g, b, h, s, v);
+
+    wchar_t buf[64];
+    swprintf_s(buf, L"%s,%03d,%03d,%03d", rgb.c_str(), h, s, v);
+    retstr = buf;
+    internal::set_result(ret, 1L);
+}
+
 void op::Op::Hex2RGB(const wchar_t *color, long *r, long *g, long *b, long *ret) {
     internal::set_result(ret, 0L);
     internal::set_result(r, 0L);

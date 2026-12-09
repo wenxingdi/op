@@ -3240,3 +3240,159 @@ TEST(ImageColorTest, RgbToHsvPrimaryColors) {
     EXPECT_EQ(OpHex2HSV(api.handle, L"bad", &h, &s, &v), 0);
     EXPECT_DOUBLE_EQ(h, 0.0);
 }
+
+// ---- 区域平均色 / 光标热点（2026-12-09）----
+
+namespace {
+// 用 mem: 显示源造一块纯色图，供平均色用例复用（避免依赖真实桌面截图）。
+// 注意：返回的显示串指向 owner 的缓冲，**owner 必须活得比 SetDisplayInput 的整个使用周期久**，
+// 否则 mem: 的裸指针悬空（曾因此抓到真实桌面颜色）。
+wstring MakeMemDisplay(vector<uchar> &owner, int width, int height, uchar b, uchar g, uchar r) {
+    owner = BuildBmp32TopDown(width, height, MakePixels(width, height, b, g, r));
+    return L"mem:" + PtrToWString(owner.data());
+}
+} // namespace
+
+// 反向验证：整块纯色时，平均色必须**精确等于**该色，且与单点 GetColor 一致。
+TEST(ImageColorTest, GetAveRGBOnUniformBlockEqualsThatColor) {
+    op::Op op;
+    long ret = 0;
+    vector<uchar> owner;
+    const wstring mode = MakeMemDisplay(owner, 32, 32, 0x20, 0x80, 0xE0); // BGR -> RGB E08020
+    op.SetDisplayInput(mode.c_str(), &ret);
+    ASSERT_EQ(ret, 1);
+
+    wstring ave;
+    op.GetAveRGB(0, 0, 32, 32, ave, &ret);
+    ASSERT_EQ(ret, 1);
+    EXPECT_EQ(ave, L"E08020") << "纯色块的平均色必须精确等于该色";
+
+    // 与单点取色互证
+    wstring single;
+    op.GetColor(16, 16, single);
+    EXPECT_EQ(ave, single);
+}
+
+// 反向验证：造一半黑一半白，平均色必须落在中间（不是取任一极值）。
+TEST(ImageColorTest, GetAveRGAveragesTwoHalves) {
+    op::Op op;
+    long ret = 0;
+    const int W = 40, H = 20;
+    auto pixels = MakePixels(W, H, 0, 0, 0); // 全黑
+    for (int y = 0; y < H; ++y)
+        for (int x = W / 2; x < W; ++x)
+            PaintPixel(pixels, W, x, y, 0xff, 0xff, 0xff); // 右半白
+    auto bmp = BuildBmp32TopDown(W, H, pixels);
+    const wstring mode = L"mem:" + PtrToWString(bmp.data());
+    op.SetDisplayInput(mode.c_str(), &ret);
+    ASSERT_EQ(ret, 1);
+
+    wstring ave;
+    op.GetAveRGB(0, 0, W, H, ave, &ret);
+    ASSERT_EQ(ret, 1);
+    ASSERT_EQ(ave.size(), 6u);
+    // 20 列黑 + 20 列白 → 各通道平均 = 127 或 128（避免硬编码取整方向）
+    const int r = (int)wcstol(ave.substr(0, 2).c_str(), nullptr, 16);
+    const int g = (int)wcstol(ave.substr(2, 2).c_str(), nullptr, 16);
+    const int b = (int)wcstol(ave.substr(4, 2).c_str(), nullptr, 16);
+    EXPECT_GE(r, 127);
+    EXPECT_LE(r, 128);
+    EXPECT_EQ(r, g);
+    EXPECT_EQ(g, b);
+}
+
+// 空区域/无效显示源：必须返回空串且 ret=0，不能伪装成黑色 "000000"。
+TEST(ImageColorTest, GetAveRGBFailsLoudlyWithoutCapture) {
+    op::Op op;
+    wstring ave = L"stale";
+    long ret = 1;
+    op.GetAveRGB(0, 0, 0, 0, ave, &ret); // 零面积区域
+    EXPECT_EQ(ret, 0);
+    EXPECT_TRUE(ave.empty()) << "取不到图必须给空串，不能给 000000 冒充黑色";
+}
+
+// HSV 口径：纯色块 "E08020" 的 H/S/V 需与 OpRGB2HSV 完全一致（同一套换算）。
+TEST(ImageColorTest, GetAveHSVMatchesRGB2HSVPipeline) {
+    op::Op op;
+    long ret = 0;
+    vector<uchar> owner;
+    const wstring mode = MakeMemDisplay(owner, 24, 24, 0x20, 0x80, 0xE0);
+    op.SetDisplayInput(mode.c_str(), &ret);
+    ASSERT_EQ(ret, 1);
+
+    wstring hsv;
+    op.GetAveHSV(0, 0, 24, 24, hsv, &ret);
+    ASSERT_EQ(ret, 1);
+
+    // 期望 "RRGGBB,HHH,SSS,VVV"
+    const auto parts = [&] {
+        vector<wstring> out;
+        size_t pos = 0;
+        while (true) {
+            const size_t comma = hsv.find(L',', pos);
+            if (comma == wstring::npos) {
+                out.push_back(hsv.substr(pos));
+                break;
+            }
+            out.push_back(hsv.substr(pos, comma - pos));
+            pos = comma + 1;
+        }
+        return out;
+    }();
+    ASSERT_EQ(parts.size(), 4u) << "格式必须是 RRGGBB,H,S,V";
+    EXPECT_EQ(parts[0], L"E08020");
+
+    // 用 C API 的 RGB2HSV 交叉验证三个分量（**反向验证**：换一条实现路径比数）
+    CApiHandle api;
+    double h = -1, s = -1, v = -1;
+    ASSERT_EQ(OpHex2HSV(api.handle, L"E08020", &h, &s, &v), 1);
+    EXPECT_EQ(wcstol(parts[1].c_str(), nullptr, 10), (long)h);
+    EXPECT_EQ(wcstol(parts[2].c_str(), nullptr, 10), (long)s);
+    EXPECT_EQ(wcstol(parts[3].c_str(), nullptr, 10), (long)v);
+}
+
+// 光标热点：无桌面会话时应返回空串 + ret=0；有会话时格式必须是 "x,y" 且能解析成两个整数。
+// 本机 CI 无交互桌面时会走空串分支，故两种结果都算通过 —— 只校验**不崩且口径正确**。
+TEST(ImageColorTest, GetCursorSpotFormatOrEmpty) {
+    op::Op op;
+    wstring spot;
+    long ret = 0;
+    op.GetCursorSpot(spot, &ret);
+    if (ret == 0) {
+        EXPECT_TRUE(spot.empty());
+        GTEST_SKIP() << "无交互桌面会话，光标热点不可用（环境项）";
+    }
+    const size_t comma = spot.find(L',');
+    ASSERT_NE(comma, wstring::npos) << "格式必须是 hotX,hotY，实际长度=" << spot.size();
+    const long hx = wcstol(spot.substr(0, comma).c_str(), nullptr, 10);
+    const long hy = wcstol(spot.substr(comma + 1).c_str(), nullptr, 10);
+    EXPECT_GE(hx, 0);
+    EXPECT_GE(hy, 0);
+}
+
+// C API 层同口径（新增导出必须能被裸名调用）
+TEST(ImageColorTest, GetAveRGBCApiExportsAreUsable) {
+    CApiHandle api;
+    long ret = 0;
+    vector<uchar> owner;
+    const wstring mode = MakeMemDisplay(owner, 16, 16, 0x10, 0x20, 0x30); // RGB 302010
+    op_handle h = OpCreate();
+    ASSERT_NE(h, nullptr);
+    EXPECT_EQ(OpSetDisplayInput(h, mode.c_str()), 1);
+
+    const wchar_t *ave = OpGetAveRGB(h, 0, 0, 16, 16);
+    ASSERT_NE(ave, nullptr);
+    EXPECT_EQ(wstring(ave), L"302010");
+
+    const wchar_t *hsv = OpGetAveHSV(h, 0, 0, 16, 16);
+    ASSERT_NE(hsv, nullptr);
+    EXPECT_NE(wstring(hsv).find(L"302010,"), wstring::npos);
+
+    // 零面积 → 空串（不是 nullptr，也不是 "000000"）
+    const wchar_t *bad = OpGetAveRGB(h, 0, 0, 0, 0);
+    ASSERT_NE(bad, nullptr);
+    EXPECT_EQ(wstring(bad), L"");
+
+    OpDestroy(h);
+    (void)ret;
+}

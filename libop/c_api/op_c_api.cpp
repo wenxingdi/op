@@ -1348,6 +1348,33 @@ const wchar_t *OP_CALL OpGetColor(op_handle handle, int x, int y) {
     return call_string(handle, [&](op::Op &op, std::wstring &ret) { op.GetColor(x, y, ret); });
 }
 
+const wchar_t *OP_CALL OpGetAveRGB(op_handle handle, int x1, int y1, int x2, int y2) {
+    return call_string(handle, [&](op::Op &op, std::wstring &ret) {
+        long ok = 0;
+        op.GetAveRGB(x1, y1, x2, y2, ret, &ok);
+        if (ok != 1)
+            ret.clear();
+    });
+}
+
+const wchar_t *OP_CALL OpGetAveHSV(op_handle handle, int x1, int y1, int x2, int y2) {
+    return call_string(handle, [&](op::Op &op, std::wstring &ret) {
+        long ok = 0;
+        op.GetAveHSV(x1, y1, x2, y2, ret, &ok);
+        if (ok != 1)
+            ret.clear();
+    });
+}
+
+const wchar_t *OP_CALL OpGetCursorSpot(op_handle handle) {
+    return call_string(handle, [&](op::Op &op, std::wstring &ret) {
+        long ok = 0;
+        op.GetCursorSpot(ret, &ok);
+        if (ok != 1)
+            ret.clear();
+    });
+}
+
 int OP_CALL OpHex2RGB(op_handle handle, const wchar_t *color, int *r, int *g, int *b) {
     out_int(r, 0);
     out_int(g, 0);

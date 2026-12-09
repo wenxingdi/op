@@ -526,6 +526,9 @@ class OP_API Op {
     void GetCursorPos(_Out_ long *x, _Out_ long *y, _Out_ long *ret);
     // 获取当前鼠标形状: visible,hash,width,height,hotX,hotY.
     void GetCursorShape(_Out_ std::wstring &ret);
+    // 获取当前鼠标光标热点坐标（相对光标图像左上角）。输出 "hotX,hotY"；不可见/失败输出空串且 ret=0。
+    // 语义同 GetCursorShape 的第 5、6 个字段，但无需自己切分字符串。
+    void GetCursorSpot(_Out_ std::wstring &retstr, _Out_ long *ret);
     // 获取当前鼠标光标图像：32bpp BMP 的 Base64（top-down BGRA 含 alpha）。
     // 失败（光标不可见/无桌面会话）返回空串；宽高/热点等元数据用 GetCursorShape 配套取。
     void GetCursorImage(_Out_ std::wstring &ret);
@@ -735,6 +738,14 @@ class OP_API Op {
                            _Out_ std::wstring &retstr);
     // 获取(x,y)的颜色
     void GetColor(_In_ long x, _In_ long y, _Out_ std::wstring &ret);
+    // 区域平均色（RGB 各分量算术平均）。输出 "RRGGBB"；区域为空/截图失败输出空串且 ret=0。
+    // 与 GetColor 的区别：GetColor 取单点，本函数对整块做算术平均，适合判断"大面积底色"。
+    void GetAveRGB(_In_ long x1, _In_ long y1, _In_ long x2, _In_ long y2, _Out_ std::wstring &retstr,
+                   _Out_ long *ret);
+    // 区域平均色 + HSV 分量。retstr 形如 "RRGGBB,hhh,sss,vvv"（h 0~359、s/v 0~100）。
+    // 空区域/截图失败输出空串且 ret=0。
+    void GetAveHSV(_In_ long x1, _In_ long y1, _In_ long x2, _In_ long y2, _Out_ std::wstring &retstr,
+                   _Out_ long *ret);
     // 颜色串转 RGB 分量。支持 "RRGGBB"/"AARRGGBB"，可带 # / 0x 前缀，大小写不敏感；
     // 8 位时按 AARRGGBB 解释。解析失败各分量置 0 且 ret=0。
     void Hex2RGB(_In_ const wchar_t *color, _Out_ long *r, _Out_ long *g, _Out_ long *b, _Out_ long *ret);

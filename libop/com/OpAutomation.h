@@ -742,6 +742,10 @@ class ATL_NO_VTABLE OpAutomation
                           LONG *ret);
     STDMETHOD(YoloObbFromFileEx2)(BSTR file_name, DOUBLE conf, DOUBLE iou, BSTR json_options, BSTR *retstr,
                                   LONG *ret);
+    // ---- 平均色 / 光标热点（2026-12-09，id 569-571）----
+    STDMETHOD(GetAveRGB)(LONG x1, LONG y1, LONG x2, LONG y2, BSTR *retstr);
+    STDMETHOD(GetAveHSV)(LONG x1, LONG y1, LONG x2, LONG y2, BSTR *retstr);
+    STDMETHOD(GetCursorSpot)(BSTR *retstr);
     // ---- 颜色转换 / 坐标过滤 / 哈希增强（2026-11-22，id 507-518）----
     STDMETHOD(ExcludePos)(BSTR all_pos, LONG type, BSTR exclude_rects, BSTR *retstr, LONG *ret);
     STDMETHOD(GetDenseRect)(BSTR all_pos, LONG type, LONG width, LONG height, BSTR *retstr, LONG *ret);

@@ -3091,6 +3091,34 @@ STDMETHODIMP OpAutomation::YoloObbFromFileEx2(BSTR file_name, DOUBLE conf, DOUBL
     return CopyOutBstr(retstr, s);
 }
 
+// ---- 平均色 / 光标热点（2026-12-09，id 569-571）----
+STDMETHODIMP OpAutomation::GetAveRGB(LONG x1, LONG y1, LONG x2, LONG y2, BSTR *retstr) {
+    if (!retstr)
+        return E_POINTER;
+    wstring s;
+    long ok = 0;
+    obj.GetAveRGB(x1, y1, x2, y2, s, &ok);
+    return CopyOutBstr(retstr, ok == 1 ? s : wstring());
+}
+
+STDMETHODIMP OpAutomation::GetAveHSV(LONG x1, LONG y1, LONG x2, LONG y2, BSTR *retstr) {
+    if (!retstr)
+        return E_POINTER;
+    wstring s;
+    long ok = 0;
+    obj.GetAveHSV(x1, y1, x2, y2, s, &ok);
+    return CopyOutBstr(retstr, ok == 1 ? s : wstring());
+}
+
+STDMETHODIMP OpAutomation::GetCursorSpot(BSTR *retstr) {
+    if (!retstr)
+        return E_POINTER;
+    wstring s;
+    long ok = 0;
+    obj.GetCursorSpot(s, &ok);
+    return CopyOutBstr(retstr, ok == 1 ? s : wstring());
+}
+
 // ===== 颜色转换 / 坐标过滤 / 哈希增强（2026-11-22，id 507-518）=====
 STDMETHODIMP OpAutomation::ExcludePos(BSTR all_pos, LONG type, BSTR exclude_rects, BSTR *retstr, LONG *ret) {
     wstring s;
