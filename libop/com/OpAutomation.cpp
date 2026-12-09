@@ -373,6 +373,22 @@ STDMETHODIMP OpAutomation::GetProcessInfo(LONG pid, BSTR *retstring) {
     return CopyOutBstr(retstring, s);
 }
 
+STDMETHODIMP OpAutomation::VncFindAddr(LONGLONG hwnd, LONG pid, BSTR ports, LONG prefer, VARIANT_BOOL *retbool,
+                                       BSTR *retstring) {
+    wstring s;
+    const bool found = obj.VncFindAddr(static_cast<LONG_PTR>(hwnd), pid, ports ? ports : L"", prefer, s);
+    if (retbool)
+        *retbool = found ? VARIANT_TRUE : VARIANT_FALSE;
+    return CopyOutBstr(retstring, s);
+}
+
+STDMETHODIMP OpAutomation::EnumVm(LONG with_config, BSTR *retstring) {
+    wstring s;
+    obj.EnumVm(with_config, s);
+
+    return CopyOutBstr(retstring, s);
+}
+
 STDMETHODIMP OpAutomation::GetSpecialWindow(LONG flag, LONGLONG *rethwnd) {
     LONG_PTR hwnd = 0;
     obj.GetSpecialWindow(flag, &hwnd);

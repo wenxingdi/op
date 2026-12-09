@@ -143,6 +143,9 @@ class ATL_NO_VTABLE OpAutomation
     STDMETHOD(GetPointWindow)(LONG x, LONG y, LONGLONG *rethwnd);
     // 根据指定的pid获取进程详细信息
     STDMETHOD(GetProcessInfo)(LONG pid, BSTR *retstring);
+    STDMETHOD(VncFindAddr)(LONGLONG hwnd, LONG pid, BSTR ports, LONG prefer, VARIANT_BOOL *retbool,
+                           BSTR *retstring);
+    STDMETHOD(EnumVm)(LONG with_config, BSTR *retstring);
     // 获取特殊窗口
     STDMETHOD(GetSpecialWindow)(LONG flag, LONGLONG *rethwnd);
     // 获取给定窗口相关的窗口句柄

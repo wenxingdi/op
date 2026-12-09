@@ -3,6 +3,7 @@
 
 #include "ipc/CommandRunner.h"
 #include "ipc/ProcessTree.h"
+#include "net/VncAddr.h"
 #include "../base/WindowsHandle.h"
 #include "base/Utils.h"
 #include "window/DllInjector.h"
@@ -60,6 +61,25 @@ void op::Op::EnumProcess(const wchar_t *name, std::wstring &retstring) {
 
 void op::Op::GetProcessInfo(long pid, std::wstring &retstring) {
     m_context->window_service.GetProcessInfo(pid, retstring);
+}
+
+bool op::Op::VncFindAddr(LONG_PTR hwnd, long pid, const wchar_t *ports, long prefer, std::wstring &ret) {
+    ret.clear();
+    std::vector<net::VncEndpoint> found;
+    if (!net::FindVncAddr(reinterpret_cast<HWND>(hwnd), static_cast<DWORD>(pid),
+                          ports ? std::wstring(ports) : std::wstring(), prefer, found))
+        return false;
+    for (size_t i = 0; i < found.size(); ++i) {
+        if (i)
+            ret += L"|";
+        ret += found[i].ToString();
+    }
+    return true;
+}
+
+void op::Op::EnumVm(long with_config, std::wstring &ret) {
+    std::vector<net::VmInstance> insts;
+    net::EnumVm(with_config != 0, insts, ret);
 }
 
 void op::Op::GetWindowProcessId(LONG_PTR hwnd, long *nretpid) {

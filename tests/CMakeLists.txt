@@ -232,6 +232,10 @@ set(OP_TEST_SOURCES
   # 绑定失败（实测蜀门 client.exe）。纯函数 + 真实 PE 产物双层判据。
   "hook_export_name_test.cpp"
   "algorithm_test.cpp"
+  # VNC 地址自动发现 + VMware 自动发现（2026-12-09）：纯函数层（端口spec 解析/命中）
+  # 零副作用可精确断言；端到端层在无 viewer/VMware 时 SKIP，但"找不到必须干净返回 false"
+  # 这一侧永远要验证 —— 那是消费侧最怕的误报来源。
+  "vnc_addr_test.cpp"
   # C API「null-handle 契约」冒烟：256 个导出里只有极少数进过 gtest，
   # 一旦某 API 忘了 null 检查 / 异常护栏 / 把内部负错误码透出去，回归网抓不到。
   # 本文件由 scripts/gen_c_api_null_handle_test.py 从 include/op_c_api.h 生成，勿手改。
@@ -284,6 +288,10 @@ endif()
 
 add_executable(op_test)
 target_sources(op_test PRIVATE ${OP_TEST_SOURCES})
+# VncAddr 的实现住在 libop/net/VncAddr.cpp，但它不在 op_com/op_c_api 的导出面里
+# （只有 op::Op::VncFindAddr / EnumVm 两个包装进 lib），测试要直接测 op::net 的纯函数
+# 与枚举函数，所以把实现 .cpp 再编一份进测试进程（同 shared_frame 的 header-only 思路）。
+target_sources(op_test PRIVATE "${PROJECT_SOURCE_DIR}/libop/net/VncAddr.cpp")
 target_compile_definitions(op_test PRIVATE _UNICODE UNICODE _CMAKE_BUILD)
 if(DEFINED OP_ARCH_DEFINITION AND NOT OP_ARCH_DEFINITION STREQUAL "")
   target_compile_definitions(op_test PRIVATE "${OP_ARCH_DEFINITION}")

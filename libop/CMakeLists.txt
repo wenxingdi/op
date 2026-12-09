@@ -200,6 +200,8 @@ set(OP_IMAGE_SOURCES
 # 2026-10-16：HttpRequest.cpp（P3 第二项 HTTP 小族，WinHTTP 宽字符版）入构建。
 set(OP_NETWORK_SOURCES
   "network/HttpRequest.cpp"
+  # VNC 地址自动发现 + VMware 自动发现（2026-12-09，阶段二 #4/#5）
+  "net/VncAddr.cpp"
 )
 
 # ---- ONNX Runtime 可用性探测（特意放在源列表之前：列表要据此裁剪）--------------
@@ -710,6 +712,11 @@ endif()
 target_link_libraries(libop PRIVATE dwmapi.lib)
 target_link_libraries(${op_com} PRIVATE dwmapi.lib)
 target_link_libraries(${op_c_api} PRIVATE dwmapi.lib)
+
+# VNC 地址自动发现需要读 TCP 连接表（iphlpapi 系统自带，不新增 DLL）。
+foreach(_t libop ${op_com} ${op_c_api})
+  target_link_libraries(${_t} PRIVATE iphlpapi ws2_32)
+endforeach()
 
 if(OP_HAS_OPENCV)
   target_link_libraries(libop PRIVATE ${OP_OPENCV_LINK_LIBS})

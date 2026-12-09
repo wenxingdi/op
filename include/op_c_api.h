@@ -99,6 +99,12 @@ OP_C_API intptr_t OP_CALL OpGetForegroundWindow(op_handle handle);
 OP_C_API intptr_t OP_CALL OpGetMousePointWindow(op_handle handle);
 OP_C_API intptr_t OP_CALL OpGetPointWindow(op_handle handle, int x, int y);
 OP_C_API const wchar_t *OP_CALL OpGetProcessInfo(op_handle handle, int pid);
+// VNC 地址自动发现（2026-12-09）：返回 "ip:port" 或 "ip:port|..."，找不到返回 nullptr。
+// ports 传空 = 默认 "5900-5999|6080|8080"；prefer 0=首个 1=择优 2=全部。
+OP_C_API const wchar_t *OP_CALL OpVncFindAddr(op_handle handle, intptr_t hwnd, int pid, const wchar_t *ports,
+                                             int prefer);
+// 枚举本机 VMware 虚拟机（2026-12-09）：返回 JSON 数组文本，永不返回 nullptr。
+OP_C_API const wchar_t *OP_CALL OpEnumVm(op_handle handle, int with_config);
 OP_C_API intptr_t OP_CALL OpGetSpecialWindow(op_handle handle, int flag);
 OP_C_API intptr_t OP_CALL OpGetWindow(op_handle handle, intptr_t hwnd, int flag);
 OP_C_API const wchar_t *OP_CALL OpGetWindowClass(op_handle handle, intptr_t hwnd);

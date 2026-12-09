@@ -242,6 +242,17 @@ class OP_API Op {
     void GetPointWindow(_In_ long x, _In_ long y, _Out_ LONG_PTR *ret);
     // 根据指定的pid获取进程详细信息
     void GetProcessInfo(_In_ long pid, _Out_ std::wstring &ret);
+    // 反查 VNC 观察者窗口/进程正在连接的服务器地址（2026-12-09）。
+    //   hwnd  : viewer 窗口句柄，可为 0；pid 为 0 时由 hwnd 推出
+    //   ports : 允许端口串，'|' 分隔，支持区间（"5900-5999|6080"）；空 = 默认
+    //   prefer: 0=首个 1=择优（非 loopback 且在 5900-5999 优先） 2=全部
+    // 返回 true = 至少一条，ret 写 "ip:port"（prefer=2 时是 "ip:port|ip:port|..."）。
+    bool VncFindAddr(_In_ LONG_PTR hwnd, _In_ long pid, _In_ const wchar_t *ports, _In_ long prefer,
+                     _Out_ std::wstring &ret);
+    // 枚举本机 VMware 虚拟机（2026-12-09）。
+    //   with_config : true 时读 vmx 配置补 displayName / VNC 地址（碰磁盘，慢）
+    // ret 是 JSON 数组：[{"hwnd","pid","name","vmxPath","vncAddr","captureName","vmId"}]
+    void EnumVm(_In_ long with_config, _Out_ std::wstring &ret);
     // 获取特殊窗口
     void GetSpecialWindow(_In_ long flag, _Out_ LONG_PTR *ret);
     // 获取给定窗口相关的窗口句柄

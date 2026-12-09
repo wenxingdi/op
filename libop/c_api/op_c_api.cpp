@@ -530,6 +530,22 @@ const wchar_t *OP_CALL OpGetProcessInfo(op_handle handle, int pid) {
     return call_string(handle, [&](op::Op &op, std::wstring &ret) { op.GetProcessInfo(pid, ret); });
 }
 
+const wchar_t *OP_CALL OpVncFindAddr(op_handle handle, intptr_t hwnd, int pid, const wchar_t *ports, int prefer) {
+    // 找不到时按接口约定返回 nullptr（与 call_string 的"空串"区分），便于 Python 侧判 None。
+    if (!handle)
+        return nullptr;
+    std::wstring result;
+    const bool found = handle->op.VncFindAddr(static_cast<LONG_PTR>(hwnd), pid, ports ? ports : L"", prefer, result);
+    if (!found)
+        return nullptr;
+    handle->string_result = result;
+    return handle->string_result.c_str();
+}
+
+const wchar_t *OP_CALL OpEnumVm(op_handle handle, int with_config) {
+    return call_string(handle, [&](op::Op &op, std::wstring &ret) { op.EnumVm(with_config, ret); });
+}
+
 intptr_t OP_CALL OpGetSpecialWindow(op_handle handle, int flag) {
     return call_intptr(handle, [&](op::Op &op, LONG_PTR *ret) { op.GetSpecialWindow(flag, ret); });
 }

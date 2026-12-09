@@ -69,6 +69,9 @@ interface IOpAutomation : IDispatch
 	[id(70)] HRESULT GetMousePointWindow([out, retval] hyper* rethwnd);
 	[id(71)] HRESULT GetPointWindow([in] LONG x, [in] LONG y, [out, retval] hyper* rethwnd);
 	[id(72)] HRESULT GetProcessInfo([in] LONG pid, [out, retval] BSTR* retstring);
+	// ---- VNC 地址自动发现 + VMware 自动发现（2026-12-09，id 574-575）----
+	[id(574)] HRESULT VncFindAddr([in] LONGLONG hwnd, [in] LONG pid, [in] BSTR ports, [in] LONG prefer, [out] VARIANT_BOOL* retbool, [out, retval] BSTR* retstring);
+	[id(575)] HRESULT EnumVm([in] LONG with_config, [out, retval] BSTR* retstring);
 	[id(73)] HRESULT GetSpecialWindow([in] LONG flag, [out, retval] hyper* rethwnd);
 	[id(74)] HRESULT GetWindow([in] hyper hwnd, [in] LONG flag, [out, retval] hyper* nret);
 	[id(75)] HRESULT GetWindowClass([in] hyper hwnd, [out, retval] BSTR* retstring);
