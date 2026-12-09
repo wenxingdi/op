@@ -179,6 +179,10 @@ void op::Op::SetDict(long idx, const wchar_t *file_name, long *ret) {
     internal::set_result(ret, m_context->image_proc.SetDict(idx, file_name));
 }
 
+void op::Op::EnableShareDict(const wchar_t *name, long *ret) {
+    internal::set_result(ret, m_context->image_proc.EnableShareDict(name ? name : L""));
+}
+
 void op::Op::GetDict(long idx, long font_index, std::wstring &retstr) {
     retstr = m_context->image_proc.GetDict(idx, font_index);
 }

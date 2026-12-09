@@ -396,6 +396,7 @@ class ATL_NO_VTABLE OpAutomation
     //----------------------ocr-------------------------
     // 设置字库文件
     STDMETHOD(SetDict)(LONG idx, BSTR file_name, LONG *ret);
+    STDMETHOD(EnableShareDict)(BSTR name, LONG *ret);
     STDMETHOD(GetDict)(LONG idx, LONG font_index, BSTR *ret_str);
     // 设置内存字库文件
     STDMETHOD(SetMemDict)(LONG idx, SAFEARRAY *data, LONG *ret);

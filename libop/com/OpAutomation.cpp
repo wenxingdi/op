@@ -1208,7 +1208,11 @@ STDMETHODIMP OpAutomation::MatchPicName(BSTR pic_name, BSTR *ret) {
 // 设置字库文件
 STDMETHODIMP OpAutomation::SetDict(LONG idx, BSTR file_name, LONG *ret) {
     obj.SetDict(idx, file_name, ret);
+    return S_OK;
+}
 
+STDMETHODIMP OpAutomation::EnableShareDict(BSTR name, LONG *ret) {
+    obj.EnableShareDict(name ? name : L"", ret);
     return S_OK;
 }
 

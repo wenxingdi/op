@@ -62,6 +62,11 @@ class ImageSearchService : public ImageSearchAlgorithms {
 
     long SetDict(int idx, const wstring &file);
 
+    // 共享字库（2026-12-09，功能增强规划 阶段一 #2）。
+    // name 为空 = 关闭共享。返回 1 开启 / 0 名字非法或关闭成功（沿用项目 0/1 约定，
+    // 语义与 op::Op::EnableShareDict 一致：返回"当前是否处于共享状态"）。
+    long EnableShareDict(const wstring &name);
+
     std::wstring GetDict(long idx, long font_index);
 
     long UseDict(int idx);

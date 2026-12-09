@@ -238,6 +238,9 @@ endif()
 
 set(OP_OCR_SOURCES
   "ocr/OcrService.cpp"
+  # 共享字库（2026-12-09）：命名共享内存承载 .dict 原始字节，跨进程共享一份解析结果。
+  # 与 ONNX 无关（纯 Win32 命名对象），放在无条件段保证无 ONNX 的架构也能用。
+  "ocr/SharedDict.cpp"
 )
 if(OP_HAS_ONNX)
   list(APPEND OP_OCR_SOURCES "ocr/OnnxOcrEngine.cpp")

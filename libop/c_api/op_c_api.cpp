@@ -1876,6 +1876,10 @@ int OP_CALL OpSetDict(op_handle handle, int idx, const wchar_t *file_name) {
     return call_ret(handle, [&](op::Op &op, long *ret) { op.SetDict(idx, safe_text(file_name), ret); });
 }
 
+int OP_CALL OpEnableShareDict(op_handle handle, const wchar_t *name) {
+    return call_ret(handle, [&](op::Op &op, long *ret) { op.EnableShareDict(safe_text(name), ret); });
+}
+
 const wchar_t *OP_CALL OpGetDict(op_handle handle, int idx, int font_index) {
     return call_string(handle, [&](op::Op &op, std::wstring &ret) { op.GetDict(idx, font_index, ret); });
 }

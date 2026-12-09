@@ -524,6 +524,9 @@ OP_C_API const wchar_t *OP_CALL OpYoloDetectEx2(op_handle handle, int x1, int y1
 OP_C_API const wchar_t *OP_CALL OpYoloDetectFromFile(op_handle handle, const wchar_t *file_name, double conf,
                                                      double iou);
 OP_C_API int OP_CALL OpSetDict(op_handle handle, int idx, const wchar_t *file_name);
+// 共享字库（2026-12-09）：name 为空 = 关闭。返回 1 开启 / 0 关闭或名字非法。
+// 多进程共享同一字库后，第二个及以后的进程 SetDict 直接读共享段，省磁盘与解析。
+OP_C_API int OP_CALL OpEnableShareDict(op_handle handle, const wchar_t *name);
 OP_C_API const wchar_t *OP_CALL OpGetDict(op_handle handle, int idx, int font_index);
 OP_C_API int OP_CALL OpSetMemDict(op_handle handle, int idx, const void *data, int size);
 OP_C_API int OP_CALL OpUseDict(op_handle handle, int idx);

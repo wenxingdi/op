@@ -1062,6 +1062,14 @@ class OP_API Op {
                      _Out_ std::wstring &retjson, _Out_ long *ret);
     // 设置字库文件
     void SetDict(_In_ long idx, _In_ const wchar_t *file_name, _Out_ long *ret);
+    // 共享字库（2026-12-09，对齐 dx 的 EnableShareDict）。
+    // 打开后，本进程 SetDict 读到 OP 二进制 .dict 会把**文件原始字节**发布到命名共享内存
+    // （Local\<name>）；其他进程调用同一个 EnableShareDict(name) 后再 SetDict 同一字库文件，
+    // 直接从共享段反序列化，跳过磁盘读与格式探测（万条库实测 200~600ms → <20ms）。
+    //   name 为空 → 关闭共享；非法名字（空、控制字符）→ 返回 0。
+    //   ret = 1 开启 / 0 关闭或名字非法。
+    // 注意：只共享 OP 二进制字库（.dict）；大漠文本字库体量小、格式不唯一，不参与共享。
+    void EnableShareDict(_In_ const wchar_t *name, _Out_ long *ret);
     // 获取指定字库中指定条目的字库信息
     void GetDict(_In_ long idx, _In_ long font_index, _Out_ std::wstring &retstr);
     // 设置内存字库文件

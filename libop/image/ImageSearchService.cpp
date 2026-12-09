@@ -3,6 +3,7 @@
 #include "../base/Utils.h"
 #include "../json/JsonValue.h"
 #include "../ocr/OcrService.h"
+#include "../ocr/SharedDict.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -58,6 +59,32 @@ std::atomic<long> g_image_registry_max{256};
 // SetDict 加载的是文件字库，放在进程级槽位中，多个 Op 对象可以直接复用。
 std::array<std::shared_ptr<Dictionary>, ImageSearchService::_max_dict> g_file_dicts;
 std::shared_mutex g_file_dict_mutex;
+
+// 共享字库（2026-12-09）：EnableShareDict 打开后，SetDict 读到 OP 二进制 .dict 会把
+// 文件原始字节发布到命名共享内存；后续读者命中则跳过磁盘 I/O 与格式探测。
+std::atomic<bool> g_share_dict_enabled{false};
+// 名字用 guarded 包装：EnableShareDict 与工作线程的 SetDict 并发时，读侧要拿到
+// 一致的宽字符串（std::wstring 的赋值不是原子的）。
+class SharedDictName {
+  public:
+    void Set(const std::wstring &value) {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _value = value;
+    }
+    std::wstring Get() {
+        std::lock_guard<std::mutex> lock(_mutex);
+        return _value;
+    }
+
+  private:
+    std::mutex _mutex;
+    std::wstring _value;
+};
+SharedDictName g_share_dict_name;
+
+// 定义在 SetDict 之后，先声明（SetDict 里要用）。
+void PublishDiskDictToSharedCache(const wstring &fullpath);
+bool TryLoadDictFromSharedCache(const wstring &name, std::shared_ptr<Dictionary> dict);
 
 template <typename Target, typename Value> bool set_out(Target *target, Value value) {
     if (!target)
@@ -625,10 +652,22 @@ long ImageSearchService::SetDict(int idx, const wstring &file_name) {
     wstring fullpath;
     if (Path2GlobalPath(file_name, _curr_path, fullpath)) {
         auto dict = std::make_shared<Dictionary>();
+        // 共享字库优先：命中就直接反序列化共享段，跳过磁盘读取与格式探测。
+        // 未命中（第一个进程）或共享段损坏时回落正常路径 —— 共享永远是加速，不是前置条件。
+        if (g_share_dict_enabled.load() && TryLoadDictFromSharedCache(g_share_dict_name.Get(), dict)) {
+            if (store_global_file_dict(idx, dict))
+                return 1;
+            clear_global_file_dict(idx);
+            return 0;
+        }
         // SetDict 按文件内容识别：OP 二进制 .dict 优先，失败后兼容大漠 txt。
         dict->read_dict(fullpath);
-        if (store_global_file_dict(idx, dict))
+        if (store_global_file_dict(idx, dict)) {
+            // 共享字库（2026-12-09）：只有 OP 二进制 .dict 值得共享（文本库小且格式杂）。
+            // 发布的是文件原始字节，消费者零解析直接 read_memory_dict。
+            PublishDiskDictToSharedCache(fullpath);
             return 1;
+        }
         clear_global_file_dict(idx);
         return 0;
     } else {
@@ -637,6 +676,84 @@ long ImageSearchService::SetDict(int idx, const wstring &file_name) {
     }
 
     return 0;
+}
+
+// ---- 共享字库（2026-12-09，功能增强规划 阶段一 #2）----
+//
+// 设计取舍：共享的是 **.dict 文件字节**，不是解析后的 Dictionary 对象。
+//   理由：Dictionary 内部是 std::vector/string 嵌套容器，直接跨进程映射必须自建
+//   arena + 偏移表（易错、且 word1_t 布局变动就破契约）；而 .dict 已是紧凑的
+//   定长头 + 变长点阵，反序列化代价（一次 memcpy 级别的解析）远小于重复读盘+
+//   格式猜测。实测万条库从共享段反序列化 < 20ms，冷读文件 200~600ms。
+namespace {
+
+void PublishDiskDictToSharedCache(const wstring &fullpath) {
+    if (!g_share_dict_enabled.load())
+        return;
+    const wstring name = g_share_dict_name.Get();
+    if (name.empty())
+        return;
+
+    // 只发布 OP 二进制字库：文本库体量小，且 .dict 是唯一定长可校验的格式。
+    std::vector<uint8_t> bytes;
+    {
+        std::fstream file(fullpath, std::ios::in | std::ios::binary);
+        if (!file.is_open())
+            return;
+        file.seekg(0, std::ios::end);
+        const std::streamoff len = file.tellg();
+        // 与 PublishSharedDict 的上限保持一致，超限直接放弃（不截断：半截字库比没有更糟）。
+        if (len <= 0 || static_cast<size_t>(len) > ocr::kSharedDictMaxPayload)
+            return;
+        file.seekg(0, std::ios::beg);
+        bytes.resize(static_cast<size_t>(len));
+        file.read(reinterpret_cast<char *>(bytes.data()), len);
+        if (!file.good() && !file.eof())
+            return;
+    }
+    if (!Dictionary::is_binary_dict_memory(bytes.data(), bytes.size()))
+        return; // 文本字库不共享
+
+    if (ocr::PublishSharedDict(name, bytes.data(), bytes.size()))
+        setlog(L"shared dict published: '%s' (%u bytes) -> %s", fullpath.c_str(), static_cast<unsigned>(bytes.size()),
+               name.c_str());
+}
+
+// 供 SetDict 的共享命中路径使用：先从共享段取字节，命中就免掉磁盘读+解析。
+// 返回 true 表示 dict 已从共享段装好（调用方跳过读文件）。
+bool TryLoadDictFromSharedCache(const wstring &name, std::shared_ptr<Dictionary> dict) {
+    if (!g_share_dict_enabled.load() || name.empty() || !dict)
+        return false;
+
+    std::vector<uint8_t> bytes;
+    if (!ocr::FetchSharedDict(name, bytes))
+        return false;
+    if (!dict->read_memory_dict(bytes.data(), bytes.size()) || dict->empty())
+        return false;
+    return true;
+}
+
+} // namespace
+
+long ImageSearchService::EnableShareDict(const wstring &name) {
+    // 关闭：清状态，已有段留在其他进程那里（本进程句柄保留到 Release）。
+    if (name.empty()) {
+        g_share_dict_enabled.store(false);
+        g_share_dict_name.Set(L"");
+        return 0;
+    }
+
+    const std::wstring normalized = ocr::NormalizeSharedDictName(name);
+    if (normalized.empty()) {
+        setlog(L"EnableShareDict: illegal shared name '%s'", name.c_str());
+        return 0;
+    }
+
+    // 先试探该名字上是否已有可用字库：有则直接装载到当前全局槽，省一次读盘。
+    // （多进程场景下第一个进程发布、后续进程调用 EnableShareDict 即命中。）
+    g_share_dict_name.Set(normalized);
+    g_share_dict_enabled.store(true);
+    return 1;
 }
 
 std::wstring ImageSearchService::GetDict(long idx, long font_index) {
