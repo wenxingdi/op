@@ -1,0 +1,84 @@
+{
+  "tag": "strip_hit",
+  "dll": "build/nmake-x64-Release/libop/op_c_api_x64.dll",
+  "crop": "700,400,60,60",
+  "rows": [
+    {
+      "strip_mode": 0,
+      "dir": 0,
+      "ms": 50.451,
+      "ok": true,
+      "xy": [
+        700,
+        400
+      ],
+      "same_as_none": true
+    },
+    {
+      "strip_mode": 1,
+      "dir": 0,
+      "ms": 68.412,
+      "ok": true,
+      "xy": [
+        699,
+        400
+      ],
+      "same_as_none": false
+    },
+    {
+      "strip_mode": 1,
+      "dir": 1,
+      "ms": 66.038,
+      "ok": true,
+      "xy": [
+        701,
+        400
+      ],
+      "same_as_none": false
+    },
+    {
+      "strip_mode": 0,
+      "dir": 2,
+      "ms": 66.736,
+      "ok": true,
+      "xy": [
+        700,
+        400
+      ],
+      "same_as_none": true
+    },
+    {
+      "strip_mode": 2,
+      "dir": 2,
+      "ms": 68.288,
+      "ok": true,
+      "xy": [
+        699,
+        400
+      ],
+      "same_as_none": false
+    },
+    {
+      "strip_mode": 2,
+      "dir": 3,
+      "ms": 66.132,
+      "ok": true,
+      "xy": [
+        699,
+        400
+      ],
+      "same_as_none": false
+    },
+    {
+      "strip_mode": 0,
+      "dir": 3,
+      "ms": 67.818,
+      "ok": true,
+      "xy": [
+        700,
+        400
+      ],
+      "same_as_none": true
+    }
+  ]
+}

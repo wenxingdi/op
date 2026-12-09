@@ -4,6 +4,8 @@
 #include <atlimage.h>
 
 #include <cstddef>
+#include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <span>
 
@@ -141,6 +143,17 @@ long GdiCapture::BindEx(HWND hwnd, long render_type) {
 long GdiCapture::UnBindEx() {
     // setlog("bkgdi::UnBindEx()");
     release_capture_bitmap(_hmdc, _hbmpscreen, _hbmp_old);
+    // 复用缓存位图：先换回原对象再删除，否则删的是仍被选中的 GDI 对象。
+    if (_cached_bmp) {
+        if (_hmdc && _cached_prev) {
+            SelectObject(_hmdc, _cached_prev);
+        }
+        DeleteObject(_cached_bmp);
+    }
+    _cached_bmp = NULL;
+    _cached_prev = NULL;
+    _cached_bmp_w = 0;
+    _cached_bmp_h = 0;
 
     // GetDC 得到的窗口/桌面 DC 必须用 ReleaseDC 归还。
     if (_hdc) {
@@ -149,6 +162,51 @@ long GdiCapture::UnBindEx() {
     release_memory_dc(_hmdc);
 
     return 1;
+}
+
+// 2026-12-10（op-perf 提效）：按需创建并复用兼容位图。
+// 只在尺寸变化时重建；返回时位图已选进 _hmdc，调用方可直接 BitBlt / GetDIBits。
+bool GdiCapture::acquire_capture_bitmap(int w, int h) {
+    if (!_hmdc || !_hdc || w <= 0 || h <= 0) {
+        return false;
+    }
+    if (_cached_bmp && _cached_bmp_w == w && _cached_bmp_h == h) {
+        // 尺寸未变：位图仍选在 _hmdc 里，直接复用（省掉一次 Create/Select/Delete）。
+        _hbmpscreen = _cached_bmp;
+        _hbmp_old = (HBITMAP)_cached_prev;
+        return true;
+    }
+
+    // 尺寸变了（或首次）：释放旧缓存，按新尺寸重建。
+    // 注意先换回原对象，避免 DeleteObject 删掉仍被选中的位图。
+    if (_cached_bmp) {
+        if (_cached_prev) {
+            SelectObject(_hmdc, _cached_prev);
+        }
+        DeleteObject(_cached_bmp);
+        _cached_bmp = NULL;
+        _cached_prev = NULL;
+    }
+
+    HBITMAP bmp = CreateCompatibleBitmap(_hdc, w, h);
+    if (!bmp) {
+        setlog("GdiCapture: CreateCompatibleBitmap(%d,%d) failed", w, h);
+        return false;
+    }
+    HGDIOBJ prev = SelectObject(_hmdc, bmp);
+    if (!prev || prev == HGDI_ERROR) {
+        setlog("GdiCapture: SelectObject failed");
+        DeleteObject(bmp);
+        return false;
+    }
+
+    _cached_bmp = bmp;
+    _cached_prev = prev;
+    _cached_bmp_w = w;
+    _cached_bmp_h = h;
+    _hbmpscreen = bmp;
+    _hbmp_old = (HBITMAP)prev;
+    return true;
 }
 
 void GdiCapture::refreshMetrics() {
@@ -209,20 +267,8 @@ bool GdiCapture::requestCapture(int x1, int y1, int w, int h, Image &img) {
     };
 
     if (_render_type == RDT_NORMAL) { // normal 拷贝的大小为实际需要的大小
-        release_capture_bitmap(_hmdc, _hbmpscreen, _hbmp_old);
-
-        //
-        /*	int w = rect.right - rect.left;
-                int h = rect.bottom - rect.top;*/
-        _hbmpscreen = CreateCompatibleBitmap(_hdc, w, h); // 创建与指定的设备环境相关的设备兼容的位图
-        if (!_hbmpscreen) {
-            setlog("CreateCompatibleBitmap false");
-            return false;
-        }
-        _hbmp_old = (HBITMAP)SelectObject(_hmdc, _hbmpscreen); // 选择一对象到指定的设备上下文环境中
-        if (!_hbmp_old) {
-            setlog("SelectObject false");
-            release_capture_bitmap(_hmdc, _hbmpscreen, _hbmp_old);
+        if (!acquire_capture_bitmap(w, h)) {
+            setlog("GdiCapture: acquire_capture_bitmap(%d,%d) failed", w, h);
             return false;
         }
 
@@ -246,7 +292,7 @@ bool GdiCapture::requestCapture(int x1, int y1, int w, int h, Image &img) {
             // ok
         } else {
             setlog("error in bitbit");
-            release_capture_bitmap(_hmdc, _hbmpscreen, _hbmp_old);
+            // 位图是复用的（_cached_bmp 持有），这里不能 release，否则下次复用会用到已删句柄。
             return false;
         }
 
@@ -254,8 +300,7 @@ bool GdiCapture::requestCapture(int x1, int y1, int w, int h, Image &img) {
         //  Bitmap）使用的指定格式复制到一个缓冲区中
         if (!ensureSharedFrameCapacity(w, h)) {
             setlog("GdiCapture: ensureSharedFrameCapacity(%d,%d) failed", w, h);
-            release_capture_bitmap(_hmdc, _hbmpscreen, _hbmp_old);
-            return false;
+            return false; // 位图复用，不在此释放
         }
         _pmutex->lock();
         uchar *pshare = _shmem->data<byte>();
@@ -263,7 +308,7 @@ bool GdiCapture::requestCapture(int x1, int y1, int w, int h, Image &img) {
         GetDIBits(_hmdc, _hbmpscreen, 0L, (DWORD)h, pshare + sizeof(FrameInfo), (LPBITMAPINFO)&_bih,
                   (DWORD)DIB_RGB_COLORS);
 
-        release_capture_bitmap(_hmdc, _hbmpscreen, _hbmp_old);
+        // 位图由 acquire_capture_bitmap 缓存复用，此处不再释放。
 
         // 将数据拷贝到目标注意实际数据是反的
         auto pixels = shared_pixels(_shmem, w, h);
@@ -282,18 +327,9 @@ bool GdiCapture::requestCapture(int x1, int y1, int w, int h, Image &img) {
         ::GetWindowRect(_hwnd, &rc);
         int ww = rc.right - rc.left;
         int wh = rc.bottom - rc.top;
-        release_capture_bitmap(_hmdc, _hbmpscreen, _hbmp_old);
-        // setlog("_w w=%d %d _h h=%d %d,dx=%d dy=%d", _width, w, _height, h, dx_,
-        // dy_);
-        _hbmpscreen = CreateCompatibleBitmap(_hdc, ww, wh); // 创建与指定的设备环境相关的设备兼容的位图
-        if (!_hbmpscreen) {
-            setlog("CreateCompatibleBitmap false");
-            return false;
-        }
-        _hbmp_old = (HBITMAP)SelectObject(_hmdc, _hbmpscreen); // 选择一对象到指定的设备上下文环境中
-        if (!_hbmp_old) {
-            setlog("SelectObject false");
-            release_capture_bitmap(_hmdc, _hbmpscreen, _hbmp_old);
+        // 位图按整窗尺寸复用（见 acquire_capture_bitmap）。
+        if (!acquire_capture_bitmap(ww, wh)) {
+            setlog("GdiCapture: acquire_capture_bitmap(%d,%d) failed", ww, wh);
             return false;
         }
 
@@ -307,8 +343,7 @@ bool GdiCapture::requestCapture(int x1, int y1, int w, int h, Image &img) {
 
         if (!ensureSharedFrameCapacity(ww, wh)) {
             setlog("GdiCapture: ensureSharedFrameCapacity(%d,%d) failed", ww, wh);
-            release_capture_bitmap(_hmdc, _hbmpscreen, _hbmp_old);
-            return false;
+            return false; // 位图复用，不在此释放
         }
 
         // 把一帧写进共享段（帧头 + 整窗 DIB）。共享段容量已由上方保证。
@@ -343,7 +378,7 @@ bool GdiCapture::requestCapture(int x1, int y1, int w, int h, Image &img) {
             }
         }
 
-        release_capture_bitmap(_hmdc, _hbmpscreen, _hbmp_old);
+        // 位图由 acquire_capture_bitmap 缓存复用，此处不再释放。
 
         _pmutex->lock();
         // 将数据拷贝到目标注意实际数据是反的(注意偏移)

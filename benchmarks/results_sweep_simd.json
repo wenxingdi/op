@@ -1,0 +1,266 @@
+{
+  "tag": "sweep_simd",
+  "dll": "build/nmake-x64-Release/libop/op_c_api_x64.dll",
+  "rows": [
+    {
+      "bench": "cv_match_template",
+      "strip_mode": 0,
+      "method": 0,
+      "ms": 135.106,
+      "ok": false,
+      "raw": "{\"ok\":0}"
+    },
+    {
+      "bench": "cv_match_template",
+      "strip_mode": 0,
+      "method": 1,
+      "ms": 135.753,
+      "ok": false,
+      "raw": "{\"ok\":0}"
+    },
+    {
+      "bench": "cv_match_template",
+      "strip_mode": 0,
+      "method": 3,
+      "ms": 132.814,
+      "ok": false,
+      "raw": "{\"ok\":0}"
+    },
+    {
+      "bench": "cv_match_template",
+      "strip_mode": 0,
+      "method": 5,
+      "ms": 134.858,
+      "ok": false,
+      "raw": "{\"ok\":0}"
+    },
+    {
+      "bench": "cv_match_template",
+      "strip_mode": 1,
+      "method": 0,
+      "ms": 71.016,
+      "ok": false,
+      "raw": "{\"ok\":0}"
+    },
+    {
+      "bench": "cv_match_template",
+      "strip_mode": 1,
+      "method": 1,
+      "ms": 66.68,
+      "ok": false,
+      "raw": "{\"ok\":0}"
+    },
+    {
+      "bench": "cv_match_template",
+      "strip_mode": 1,
+      "method": 3,
+      "ms": 65.626,
+      "ok": false,
+      "raw": "{\"ok\":0}"
+    },
+    {
+      "bench": "cv_match_template",
+      "strip_mode": 1,
+      "method": 5,
+      "ms": 64.609,
+      "ok": false,
+      "raw": "{\"ok\":0}"
+    },
+    {
+      "bench": "cv_match_template",
+      "strip_mode": 2,
+      "method": 0,
+      "ms": 33.487,
+      "ok": false,
+      "raw": "{\"ok\":0}"
+    },
+    {
+      "bench": "cv_match_template",
+      "strip_mode": 2,
+      "method": 1,
+      "ms": 33.397,
+      "ok": false,
+      "raw": "{\"ok\":0}"
+    },
+    {
+      "bench": "cv_match_template",
+      "strip_mode": 2,
+      "method": 3,
+      "ms": 33.23,
+      "ok": false,
+      "raw": "{\"ok\":0}"
+    },
+    {
+      "bench": "cv_match_template",
+      "strip_mode": 2,
+      "method": 5,
+      "ms": 33.007,
+      "ok": false,
+      "raw": "{\"ok\":0}"
+    },
+    {
+      "bench": "cv_match_template",
+      "strip_mode": 3,
+      "method": 0,
+      "ms": 136.399,
+      "ok": false,
+      "raw": "{\"ok\":0}"
+    },
+    {
+      "bench": "cv_match_template",
+      "strip_mode": 3,
+      "method": 1,
+      "ms": 133.666,
+      "ok": false,
+      "raw": "{\"ok\":0}"
+    },
+    {
+      "bench": "cv_match_template",
+      "strip_mode": 3,
+      "method": 3,
+      "ms": 133.317,
+      "ok": false,
+      "raw": "{\"ok\":0}"
+    },
+    {
+      "bench": "cv_match_template",
+      "strip_mode": 3,
+      "method": 5,
+      "ms": 142.923,
+      "ok": false,
+      "raw": "{\"ok\":0}"
+    },
+    {
+      "bench": "find_pic",
+      "threshold": 0.8,
+      "dir": 0,
+      "ms": 6.143,
+      "found": [
+        0,
+        1558,
+        866
+      ]
+    },
+    {
+      "bench": "find_pic",
+      "threshold": 0.8,
+      "dir": 1,
+      "ms": 6.085,
+      "found": [
+        0,
+        1558,
+        867
+      ]
+    },
+    {
+      "bench": "find_pic",
+      "threshold": 0.8,
+      "dir": 2,
+      "ms": 6.273,
+      "found": [
+        0,
+        1559,
+        866
+      ]
+    },
+    {
+      "bench": "find_pic",
+      "threshold": 0.8,
+      "dir": 3,
+      "ms": 6.448,
+      "found": [
+        0,
+        1558,
+        867
+      ]
+    },
+    {
+      "bench": "find_pic",
+      "threshold": 0.9,
+      "dir": 0,
+      "ms": 6.39,
+      "found": [
+        0,
+        1558,
+        866
+      ]
+    },
+    {
+      "bench": "find_pic",
+      "threshold": 0.9,
+      "dir": 1,
+      "ms": 6.262,
+      "found": [
+        0,
+        1558,
+        866
+      ]
+    },
+    {
+      "bench": "find_pic",
+      "threshold": 0.9,
+      "dir": 2,
+      "ms": 6.017,
+      "found": [
+        0,
+        1558,
+        866
+      ]
+    },
+    {
+      "bench": "find_pic",
+      "threshold": 0.9,
+      "dir": 3,
+      "ms": 6.585,
+      "found": [
+        0,
+        1558,
+        866
+      ]
+    },
+    {
+      "bench": "find_pic",
+      "threshold": 0.95,
+      "dir": 0,
+      "ms": 6.149,
+      "found": [
+        0,
+        1558,
+        866
+      ]
+    },
+    {
+      "bench": "find_pic",
+      "threshold": 0.95,
+      "dir": 1,
+      "ms": 6.373,
+      "found": [
+        0,
+        1558,
+        866
+      ]
+    },
+    {
+      "bench": "find_pic",
+      "threshold": 0.95,
+      "dir": 2,
+      "ms": 6.684,
+      "found": [
+        0,
+        1558,
+        866
+      ]
+    },
+    {
+      "bench": "find_pic",
+      "threshold": 0.95,
+      "dir": 3,
+      "ms": 6.327,
+      "found": [
+        0,
+        1558,
+        866
+      ]
+    }
+  ]
+}

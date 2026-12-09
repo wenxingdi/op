@@ -163,6 +163,8 @@ set(OP_TEST_SOURCES
   "audio_test.cpp"
   # 内存直操作二期（2026-11-21）：识别入口的内存版
   "mem_image_test.cpp"
+  # 图像零拷贝借用视图（2026-12-10，找图提效）：所有权契约 + 反向验证。
+  "image_borrow_test.cpp"
   "yolo_test.cpp"
   "yolo_task_test.cpp"
   # YOLO 任务族 Ex2 过滤变体（2026-11-26）：classify/segment/pose/obb 的过滤/截断/JSON 契约

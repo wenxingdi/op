@@ -646,8 +646,7 @@ long ImageSearchAlgorithms::FindMultiColorEx(std::vector<color_df_t> &first_colo
 long ImageSearchAlgorithms::FindPicTh(std::vector<PicMatchTemplate *> &pics, color_t dfcolor, double sim, long dir,
                                       long &x, long &y) {
     x = y = -1;
-    _gray.fromImage4(_src);
-    record_sum(_gray);
+    build_gray_and_sum(_src);
     std::vector<rect_t> blocks;
     // 将小循环放在最外面，提高处理速度
     for (size_t pic_id = 0; pic_id < pics.size(); ++pic_id) {
@@ -710,8 +709,7 @@ long ImageSearchAlgorithms::FindPicTh(std::vector<PicMatchTemplate *> &pics, col
 long ImageSearchAlgorithms::FindPicExTh(std::vector<PicMatchTemplate *> &pics, color_t dfcolor, double sim, long dir,
                                         vpoint_desc_t &vpd) {
     vpd.clear();
-    _gray.fromImage4(_src);
-    record_sum(_gray);
+    build_gray_and_sum(_src);
     std::vector<rect_t> blocks;
     // 将小循环放在最外面，提高处理速度
     for (size_t pic_id = 0; pic_id < pics.size(); ++pic_id) {
@@ -1186,10 +1184,46 @@ void ImageSearchAlgorithms::record_sum(const ImageBin &gray) {
     }
 }
 
-int ImageSearchAlgorithms::region_sum(int x1, int y1, int x2, int y2) {
-    int ans = _sum.at<int>(y2, x2) - _sum.at<int>(y2, x1) - _sum.at<int>(y1, x2) + _sum.at<int>(y1, x1);
-    return ans;
+// 单趟算出灰度图 + 积分图。
+// 数学上 record_sum 的递推式 S[i][j] = S[i-1][j] + S[i][j-1] - S[i-1][j-1] + v
+// 等价于"先把第 i-1 行做行内前缀和后，再与上一行同列叠加"：设 run(j) = sum_{k<j} v[k]，
+// 则 S[i][j+1] = S[i-1][j+1] + run(j) 恰好等于上式（因为 S[i][j] = S[i-1][j] + run(j-1)）。
+// 于是每行只需一次线性扫描，且去掉了模板函数 at<T> 每次乘加算下标的开销。
+// 灰度公式与 Image::fromImage4 完全一致（R*299 + G*587 + B*114 + 500）/1000，逐位相同。
+void ImageSearchAlgorithms::build_gray_and_sum(const Image &src4) {
+    const int w = src4.width;
+    const int h = src4.height;
+    if (w <= 0 || h <= 0) {
+        _gray.clear();
+        _sum.clear();
+        return;
+    }
+
+    _gray.create(w, h);
+    _sum.create(w + 1, h + 1);
+    _sum.fill(0);
+
+    unsigned char *grow = _gray.pixels.data();
+    int *prev = _sum.ptr<int>(0);
+    int *cur = _sum.ptr<int>(1);
+    const unsigned char *psrc = src4.pdata;
+    for (int y = 0; y < h; ++y) {
+        int run = 0;
+        for (int x = 0; x < w; ++x) {
+            const unsigned int v =
+                static_cast<unsigned int>((psrc[2] * 299 + psrc[1] * 587 + psrc[0] * 114 + 500) / 1000);
+            psrc += 4;
+            grow[x] = static_cast<unsigned char>(v);
+            run += static_cast<int>(v);
+            cur[x + 1] = prev[x + 1] + run;
+        }
+        grow += w;
+        prev = cur;
+        cur += _sum.width;
+    }
 }
+
+// region_sum 已移入头文件内联（见 ImageSearchAlgorithms.h），此处不再有定义。
 
 constexpr int MIN_CUT_W = 5;
 constexpr int MIN_CUT_H = 2;

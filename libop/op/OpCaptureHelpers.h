@@ -126,10 +126,16 @@ inline bool bind_image_region(OpContext *context, const std::wstring &handle, lo
 
     const long w = right - left;
     const long h = bottom - top;
-    // 整图区域直接复用原像素（零拷贝）；局部区域才裁
+    // 整图区域直接复用原像素（零拷贝借用，同时持有 shared_ptr 保证生命周期）；
+    // 局部区域才裁。
+    // 注意：这里原先是 `_src = *img`（Image 拷贝赋值 = create + memcpy 整图深拷贝），
+    // 1600x900 每次约 5.6ms，实测占找图总耗时的九成以上（内层扫描 144 万位置仅约 0.6ms）。
+    // 改成借用后该拷贝归零；_src 的写入路径在 owns_data=false 时会自动新分配，不会误 free。
     if (left == 0 && top == 0 && w == img->width && h == img->height) {
-        context->image_proc._src = *img;
+        context->image_proc.set_borrowed_source(img);
     } else {
+        // 走裁剪路径：先断开上一次的借用（释放 shared_ptr），再分配自有缓冲。
+        context->image_proc.set_borrowed_source(nullptr);
         context->image_proc._src.create(static_cast<int>(w), static_cast<int>(h));
         if (context->image_proc._src.pdata == nullptr)
             return false;

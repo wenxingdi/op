@@ -1,0 +1,24 @@
+normal 1366x768 prep=0.96 bitblt=23.78 getdibits=2.77 rowcopy=1.36 total=28.87
+tm try_pyramid=36.03ms
+ocv match=17.89ms
+ocv scan_push=1.866ms
+tm pyr_coarse=21.137ms
+tm pyr_build=25.855ms
+tm pyramid=26.377ms
+cv capture=31.3371 match=31.3883
+normal 1366x768 prep=0.00 bitblt=11.61 getdibits=0.92 rowcopy=0.51 total=13.04
+tm try_pyramid=36.03ms
+ocv match=17.702ms
+ocv scan_push=1.849ms
+tm pyr_coarse=21.045ms
+tm pyr_build=22.971ms
+tm pyramid=23.511ms
+cv capture=14.5433 match=27.2487
+normal 1366x768 prep=0.00 bitblt=18.19 getdibits=0.83 rowcopy=0.55 total=19.58
+tm try_pyramid=36.03ms
+ocv match=17.229ms
+ocv scan_push=1.858ms
+tm pyr_coarse=20.369ms
+tm pyr_build=22.321ms
+tm pyramid=22.838ms
+cv capture=20.8834 match=38.062

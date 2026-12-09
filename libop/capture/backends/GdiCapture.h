@@ -34,6 +34,15 @@ class GdiCapture : public ICaptureBackend {
     HBITMAP _hbmp_old = NULL;
     BITMAPINFOHEADER _bih = {0}; // 位图信息头（GetDIBits 用；原 _bfh 文件头无消费者，已删）
     int dx_, dy_;                // 去除标题栏
+    // 2026-12-10（op-perf 提效）：复用的 DIB 位图缓存。
+    // 原实现在每次抓图时 CreateCompatibleBitmap + SelectObject + DeleteObject，
+    // 1366x768 下这一组调用约占单帧 3~5ms；同一窗口连续抓图尺寸不变，可以复用。
+    HBITMAP _cached_bmp = NULL;  // 已选进 _hmdc 的位图
+    HGDIOBJ _cached_prev = NULL; // 选缓存位图前 _hmdc 里的原对象（销毁时换回）
+    int _cached_bmp_w = 0;       // 缓存位图尺寸，尺寸变化才重建
+    int _cached_bmp_h = 0;
+    // 取一张 w*h 的兼容位图并选进 _hmdc；尺寸与缓存一致时直接复用。
+    bool acquire_capture_bitmap(int w, int h);
     // bytearray temp_src;
     void release_device_context();
     // 帧头写入已收拢到基类 writeFrameInfo（原私有 fmtFrameInfo 三后端重复实现）。

@@ -2,10 +2,24 @@ import os
 import subprocess
 import sys
 
-MSVC = r"D:\Program Files\Microsoft Visual Studio\2022\Professional\VC\Tools\MSVC\14.44.35207"
 SDK = r"C:\Program Files (x86)\Windows Kits\10"
 SDK_VER = "10.0.26100.0"
-BUILD = r"D:\AutoPro\op-master\op\build\nmake-x64-Release"
+
+# 仓库根 = 本脚本上两级（scripts/build/x.py -> scripts/build -> scripts -> 根）。
+# 原先这里是硬编码 `D:\AutoPro\op-master\op\build\nmake-x64-Release`，
+# 在 op-perf（提效分支）里跑会**静默构建原始 op 仓库**，改的却是 op-perf 的源码
+# —— 表现为"改了代码但产物时间戳不变"，2026-12-10 实测踩过一次。
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+BUILD = os.path.join(REPO, "build", "nmake-x64-Release")
+
+# MSVC 小版本随 VS 更新会变（本机 35207 -> 35228），自动取已安装的最高版本。
+_VCTOOLS = r"D:\Program Files\Microsoft Visual Studio\2022\Professional\VC\Tools\MSVC"
+if os.path.isdir(_VCTOOLS):
+    _vers = sorted((v for v in os.listdir(_VCTOOLS) if os.path.isdir(os.path.join(_VCTOOLS, v))),
+                   reverse=True)
+    MSVC = os.path.join(_VCTOOLS, _vers[0]) if _vers else _VCTOOLS
+else:
+    MSVC = os.path.join(_VCTOOLS, "14.44.35228")
 
 # 头文件依赖跟踪失效的补偿（2026-11-21，详见
 # docs/2026-11/构建缺陷_改头文件不触发重编译_20261121.md）：
@@ -104,7 +118,7 @@ if guard_zero or guard_hdr:
     )
 
 r = subprocess.run(
-    [r"D:\Program Files\Microsoft Visual Studio\2022\Professional\VC\Tools\MSVC\14.44.35207\bin\Hostx64\x64\nmake.exe"]
+    [os.path.join(MSVC, r"bin\Hostx64\x64\nmake.exe")]
     + targets,
     cwd=BUILD,
     env=env,
@@ -116,4 +130,8 @@ r = subprocess.run(
 out = (r.stdout or "") + "\n=== STDERR ===\n" + (r.stderr or "")
 open(os.path.join(BUILD, "_wb_build_out.txt"), "w", encoding="utf-8").write(out)
 print("exit:", r.returncode)
+try:
+    sys.stdout.reconfigure(errors="replace")
+except Exception:
+    pass
 print(out[-3000:])

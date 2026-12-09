@@ -1,0 +1,70 @@
+{
+  "tag": "strip_check",
+  "dll": "build/nmake-x64-Release/libop/op_c_api_x64.dll",
+  "rows": [
+    {
+      "tpl": "asset_tpl",
+      "strip_mode": 0,
+      "ms": 179.912,
+      "ok": false,
+      "xy": null,
+      "same_as_none": true
+    },
+    {
+      "tpl": "asset_tpl",
+      "strip_mode": 1,
+      "ms": 83.185,
+      "ok": false,
+      "xy": null,
+      "same_as_none": true
+    },
+    {
+      "tpl": "asset_tpl",
+      "strip_mode": 2,
+      "ms": 33.196,
+      "ok": false,
+      "xy": null,
+      "same_as_none": true
+    },
+    {
+      "tpl": "asset_tpl",
+      "strip_mode": 3,
+      "ms": 167.655,
+      "ok": false,
+      "xy": null,
+      "same_as_none": true
+    },
+    {
+      "tpl": "hit_tpl",
+      "strip_mode": 0,
+      "ms": 116.345,
+      "ok": false,
+      "xy": null,
+      "same_as_none": true
+    },
+    {
+      "tpl": "hit_tpl",
+      "strip_mode": 1,
+      "ms": 83.017,
+      "ok": false,
+      "xy": null,
+      "same_as_none": true
+    },
+    {
+      "tpl": "hit_tpl",
+      "strip_mode": 2,
+      "ms": 32.236,
+      "ok": false,
+      "xy": null,
+      "same_as_none": true
+    },
+    {
+      "tpl": "hit_tpl",
+      "strip_mode": 3,
+      "ms": 106.176,
+      "ok": false,
+      "xy": null,
+      "same_as_none": true
+    }
+  ]
+}
