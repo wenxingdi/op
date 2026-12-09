@@ -67,10 +67,13 @@ VMware 绑定不是注入游戏——游戏跑在 VM 里，本机只能摸到 VM
 
 - `libop/net/vnc/`：`RfbClient`（RFB 3.8 握手/认证/帧缓冲）、`VncTransport`（TCP / WebSocket
   `vnc+ws://`）、`VncCrypto`（DES + VNC 挑战应答，口令三种写法 URL userinfo < `pwd=`/`password=`）、
-  `VncCodec`（Raw / Hextile / ZRLE + zlib 解压）、`VncBindSpec`、`VncMouse` / `VncKeyboard`
-  （RFB PointerEvent / KeyEvent 编码）。display 模式 `vnc` → `RDT_VNC = MAKE_RENDER(VNC, 6)`，
-  输入走 `IN_DX = 3`（远程事件，不经 SendInput）。选项：`enc=raw|hextile|zrle|auto`、`fps=`、
-  `pull=0|1`、`timeout=`、`pwd=`。
+  `VncCodec`（Raw / Hextile / ZRLE + zlib 解压；CopyRect 在 `RfbClient` 里就地按偏移拷贝，不单列解码器）、
+  `VncBindSpec`、`VncMouse` / `VncKeyboard`（RFB PointerEvent / KeyEvent 编码）。display 模式 `vnc` →
+  `RDT_VNC = MAKE_RENDER(VNC, 6)`，输入走 `IN_DX = 3`（远程事件，不经 SendInput）。
+  生效选项：`enc=raw|hextile|zrle|auto`、`timeout=`、`pwd=`/`password=`；`fps=` 与 `pull=0|1`
+  **当前只做解析与记录、不生效** —— 抓帧是同步的（每次 `requestCapture` 发一次增量更新请求并解完为止），
+  没有后台拉流线程，所以帧率由调用方节奏决定。Tight/JPEG 编码**不做**：`SetEncodings` 不声明它，
+  服务端就不会发（编码是协商的），最差回落到 Raw。
 - `libop/hook/DisplayBindOptions.{h,cpp}`：display 串支持 `|`/`;` 分隔选项，
   `dx.inject=auto|remote|winhook`。`winhook` 走 `SetWindowsHookEx(WH_GETMESSAGE)` 把同一个 DLL 随消息
   钩子载入目标进程，**不产生"远程线程 + LoadLibrary"这组高识别度行为**。未知键/未知值一律报错
@@ -153,6 +156,9 @@ YOLO 早有 `--device=N`，OCR 侧完全没有 EP 选项。
 - 遗留：DirectML **GPU 路径未在真实可用 DML 设备上验证**（本机 ORT 不带 DML、换 DML 版后 append 触发 AV），
   已验证的是"无 DML 时自动回退 CPU 且引擎继续可用"；VNC 仅对自建 RFB 服务端（Raw/Hextile/ZRLE）验到
   像素级，未对真实 TightVNC/RealVNC 服务端做兼容性回归。
+- **未做项（规划里有、本轮刻意不做，写明避免误以为已实现）**：① VNC 后台拉流线程（`fps`/`pull` 生效的前提，
+  现在是同步拉帧）② Tight/JPEG 编码（需要 JPEG 解码器，且 Raw 兜底可用）③ 命名管道传输
+  （只做了 TCP 与 WebSocket）；④ `DxGuard` 内核驱动保护（规划里本就标"不做"）。
 
 ### 2026-11-27 第七十一批（docs：单 DLL 化交付收口 + 文档索引同步）
 
