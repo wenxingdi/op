@@ -1,6 +1,6 @@
 # OP 插件 API 速查（LLM 上下文版）
 
-> 源：`include/libop.h` · 426 个接口 · 生成于 2026-11-24 09:18 · 由 scripts/gen_api_reference.py 生成（勿手改）
+> 源：`include/libop.h` · 440 个接口 · 生成于 2026-12-09 17:35 · 由 scripts/gen_api_reference.py 生成（勿手改）
 
 调用约定：出参不传入，聚成返回值元组（顺序 = signature 的 → 后列表）；坐标为物理像素，绑定窗口后为客户区坐标；字符串 UTF-16。
 
@@ -249,7 +249,7 @@
 - `CvGetOpenCvVersion() → (retstr)` — OpenCV 版本串
 - `CvLoadTemplateList(template_list) → (ret)` — 批量加载模板："name,path|name,path|..."，任一项缺逗号或空串则整体失败
 - `CvToGray(src_file, dst_file) → (ret)` — 转灰度图
-- `CvToBinary(src_file, dst_file) → (ret)` — Otsu 自动阈值二值化
+- `CvToBinary(src_file, dst_file) → (ret)` — ⚠ 名为 CvToBinary，实为"形状掩码"（供 CvShapeMatchTemplate 用）：alpha 优先转 mask，
 - `CvToEdge(src_file, dst_file) → (ret)` — 边缘提取
 - `CvToOutline(src_file, dst_file) → (ret)` — 轮廓提取
 - `CvDenoise(src_file, dst_file) → (ret)` — 中值滤波去噪
@@ -278,10 +278,21 @@
 - `CvEdgeMatchTemplate(x, y, width, height, template_name, threshold) → (retjson, ret)` — 边缘匹配，返回命中 JSON 数组
 - `CvShapeMatchTemplate(x, y, width, height, template_name, threshold) → (retjson, ret)` — 形状匹配，返回命中 JSON 数组
 
-## OCR 文字识别（121）
+## OCR 文字识别（135）
 
 - `SetOcrEngine(path_of_engine, dll_name, argv) → ret` — 选择 OCR 引擎并透传启动参数。engine: "onnx"/空/任意未知名=内置 ONNX（默认）。
 - `OcrWarmup() → (ret)` — OCR 预热（P2 第二十六批 2026-10-16，对齐 OLA OcrWarmup）：触发引擎懒加载 + 一次小图推理，
+- `SetOcrMemoEnabled(enable) → (ret)` — OCR 帧 memo（2026-11-26，默认关）：轮询场景（每隔几百 ms 对同一区域 OCR）画面未变时
+- `GetOcrMemoHits() → (ret)` — 
+- `GetOcrMemoMisses() → (ret)` — 
+- `YoloClassifyEx2(x1, y1, x2, y2, top_k, json_options) → (retjson, ret)` — json_options 形如 {"class_ids":[0,2],"labels":["person"],"max_results":20}：
+- `YoloClassifyFromFileEx2(file_name, top_k, json_options) → (retjson, ret)` — 
+- `YoloSegmentEx2(x1, y1, x2, y2, conf, iou, json_options) → (retjson, ret)` — 
+- `YoloSegmentFromFileEx2(file_name, conf, iou, json_options) → (retjson, ret)` — 
+- `YoloPoseEx2(x1, y1, x2, y2, conf, iou, json_options) → (retjson, ret)` — 
+- `YoloPoseFromFileEx2(file_name, conf, iou, json_options) → (retjson, ret)` — 
+- `YoloObbEx2(x1, y1, x2, y2, conf, iou, json_options) → (retjson, ret)` — 
+- `YoloObbFromFileEx2(file_name, conf, iou, json_options) → (retjson, ret)` — 
 - `AsmCall(hwnd, code_hex, timeout_ms) → (retjson, ret)` — 在目标进程执行一段**机器码**并取返回值（纯 BlackBone + Win32，无新依赖）。
 - `Assemble(asm_text, arch) → (retjson, ret)` — Assemble：汇编文本 -> 机器码（keystone / LLVM MC，静态链入，无新增 DLL 依赖）。
 - `Disassemble(bytes_hex, address, count, arch) → (retjson, ret)` — Disassemble：机器码 -> 汇编文本（capstone，静态链入）。
@@ -368,6 +379,9 @@
 - `GetModuleInfoList(hwnd) → (retstr)` — 模块列表 JSON：{"ok":1,"modules":[{"name":..,"path":..,"base":"HEX","size":n},...]}。
 - `VirtualProtectEx(hwnd, address, size, new_protect) → (old_protect, ret)` — 修改地址保护属性，ret=1 成功 0 失败，old_protect 带回原属性（PAGE_* 常量）。
 - `VirtualAllocEx(hwnd, address, size, alloc_type, protect) → (retstr)` — 在目标进程分配内存，返回分配地址大写十六进制串；失败返回空。
+- `SetMemHandleCacheEnabled(enable) → (ret)` — 远程句柄缓存（2026-11-26，默认关）：启用后跨调用复用 OpenProcess 句柄
+- `GetMemHandleCacheHits() → (ret)` — 
+- `GetMemHandleCacheMisses() → (ret)` — 
 - `FileExists(file_name) → (ret)` — 全部路径为宽字符绝对/相对路径；返回值约定与窗口系一致：ret=1 成功，0 失败（路径非法/不存在/拒绝访问）。
 - `CreateFolder(folder_name) → (ret)` — 创建文件夹（含多级父目录，已存在视为成功）
 - `DeleteFolder(folder_name) → (ret)` — 递归删除文件夹及其全部内容；路径非法/不存在返回 0
@@ -418,7 +432,7 @@
 - `YoloObb(x1, y1, x2, y2, conf, iou) → (retjson, ret)` — 旋转框（OBB）。angle 为弧度，corners 为四角点（原图坐标，顺序左上/右上/右下/左下）。
 - `YoloObbFromFile(file_name, conf, iou) → (retjson, ret)` — 
 - `YoloGetModelInfo() → (retjson)` — 当前已加载模型的元信息（未加载时 task="none"）。用途：脚本启动时自检"模型选对了没"，
-- `YoloLoadModel(name, path, argv) → (retjson, ret)` — 命名模型注册表：可同时加载多个模型，推理始终走当前 active 模型。
+- `YoloLoadModel(name, path, argv) → (retjson, ret)` — 命名模型注册表（⚠ 单推理会话）：可注册多份模型配置，推理始终走当前 active 模型；
 - `YoloUseModel(name) → (ret)` — 切换 active 模型。不存在 ret=0。
 - `YoloReleaseModel(name) → (ret)` — 释放指定模型；name 为空 = 释放全部。释放 active 后 active 为空（推理返 -1）。
 - `YoloListModels() → (retjson)` — 列出已加载模型：

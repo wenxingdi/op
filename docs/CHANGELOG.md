@@ -3,6 +3,34 @@
 > 基线：上游 0.4.8.3（6d6b285，2026-07-07）。以下为本仓库自有迭代记录。
 > 位置：`docs/CHANGELOG.md`（已纳入版本库，每次 fix/feat 提交后追加）；`doc2/CHANGELOG.md` 为历史副本（doc2/ 在 .gitignore）。
 
+### 2026-11-27 第七十一批（docs：单 DLL 化交付收口 + 文档索引同步）
+
+**范围**：纯文档，无源码改动、无 DLL 重编；本仓库 `master` 二进制仍为共享 ORT 形态（3 文件）。
+
+- 新增 `docs/2026-11/单DLL化_交付报告_20261127.md`（交付记录，已于 `be71e95` 入库）：
+  x64/x86 双架构 × FP16/FP32 四版本（x64 FP16 47.5MB 推荐 / x64 FP32 62.7MB /
+  x86 FP16 41.9MB / x86 FP32 57.1MB），每份均只需自身一个文件。
+- 验证口径：导出 469（COM）/ 459（C API）**逐名一致**、源码零改动（走 `libop/CMakeLists.txt:644-655`
+  既有静态分支）；OCR 精度 FP32 23/23 一致、FP16 21/23（两图差异均在 master 本就误识别的区域，
+  未引入新错误）；685 用例网零新增失败（时延类两例在满负荷全量跑下随机翻转，与静态化无关）。
+- 关键坑（复用价值高）：ORT 源码被代理路径拦截 → 走 gitcode 镜像；`lib.exe` 合并 80+ 组件库为单一
+  `onnxruntime_static.lib`；`ort_mutex.h` 补 `#include <chrono>`；/MD 与 op 的 /MT 冲突 →
+  `--enable_msvc_static_runtime` 全量重编；`--skip_tests` 时 re2 不参与默认构建需补 `--target re2`；
+  eigen 换 GitHub 镜像；**换模型必须删** `build/nmake-x64-Release/libop/CMakeFiles/{op_x64,op_c_api_x64}.dir/ocr_models.rc.res`；
+  x86 侧 `nchwc_transformer.cc` 触发 C4319「警告即错误」→ 用官方 `--compile_no_warning_as_error` 绕开（不改源码）。
+- 部署记录：FP32 静态单 DLL 已部署 5 处加载目录（OPTool 四处 + GMAJ `op_runtime\dll\`）并校验 sha1；
+  旧 DLL 备份在 `D:\AutoPro\op-onedll\backup\`；x86 单 DLL 产物已归档但**未部署**。
+- 文档同步：`docs/INDEX.md` 补登记交付报告，并把索引头部统计更正为 v4 —— `include/libop.h` 现为
+  **440 个接口**、参数注解 **1700/1761（96.5%）**（原记 426 / 1646-1695）；C ABI 全量签名手册应收录
+  `include/op_c_api.h` 的 **447 个导出声明**（实际收录 441，6 条 OCR memo/内存句柄缓存新接口未归类）；
+  两份生成器重跑后同步刷新 `docs/api_reference.html`、`docs/api_llm.md`、`docs/api_llm.json`
+  （新增 14 个接口条目，并带出 FN_DESC/PARAM_DOCS 注解层此前未重跑的修正）。
+- 遗留：`OP_API手册_20261123.md` 待补 `NEW_SECTIONS` 归类那 6 个接口（生成器会打印清单）；
+  `api_llm.json` 仍有 **29 个接口无描述**（本次新增的 7 个 Ex2/memo/句柄缓存计数接口，加
+  `HmacSha256`、`DrawCircleEx`、`DrawTextEx`、`UiaReleaseAll`、7 个 `*FromMem`、3 个音频接口等历史缺口），
+  `json_options` / `top_k` 等参数也缺参数级注解，待下一轮补齐（生成器以 `FN_DESC` 兜底、`PARAM_DOCS` 逐参覆盖）；
+  PGO/LTO 追平 FP16 耗时的选项留待决定。
+
 ### 2026-11-26 第七十批（feat：YOLO 任务族 Ex2 过滤变体 + fix：labels 跨模型粘连）
 
 **范围**：64 + 32 位 DLL 均重编；只影响 YOLO 任务族（classify/segment/pose/obb），Detect 族与旧任务入口不变。

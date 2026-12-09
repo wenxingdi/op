@@ -2,9 +2,9 @@
   "meta": {
     "title": "OP 插件 API 目录（大模型 function-calling 版）",
     "source": "include/libop.h",
-    "generated": "2026-11-24 09:18",
+    "generated": "2026-12-09 17:35",
     "generator": "scripts/gen_api_reference.py",
-    "total_functions": 426,
+    "total_functions": 440,
     "usage": {
       "python_pyop": "import pyop  # swig 绑定（pip 包 op-plugins），方法名保持 PascalCase；bin/x64/pyop.py + _pyop.pyd 置于工作目录或 sys.path\nop = pyop.Op()\nx, y, ret = op.FindPic(x1, y1, x2, y2, files, delta_color, sim, dir)",
       "python_ctypes": "from op import Op  # ctypes 包装（pip install -e bindings/python），方法名 snake_case（见每函数 python_ctypes_name 字段）\nop = Op(dll_path=r'D:\\op\\bin\\x64\\op_c_api_x64.dll')\nx, y, ret = op.find_pic(x1, y1, x2, y2, files, delta_color, sim, dir)",
@@ -10673,7 +10673,7 @@
           "python_example": "op.InputSyncLink(master, slave, enable)  # → (ret)",
           "python_ctypes_name": "input_sync_link",
           "in_ctypes_binding": true,
-          "description": "主从同步：把 master 实例产生的输入事件**异步**投递到 slave 实例。\nenable 0 = 取消（master 必须确实是当前的 master，否则返回 0）；\nenable 1 = 建立/改绑。\n语义与限制（重要）：\n* 投递是**异步 + 可丢弃**的：输入是边沿事件，迟到的点击会点错地方，所以队列\n满（256 条）时丢事件而不是阻塞主实例。丢弃数可从 InputSyncStatus 读到。\n* master == slave 会被拒绝（自己投自己会自我放大）。\n* slave 的绑定模式决定投递效果：WIN 语义（normal/windows）可完整复现；\nDX 模式的移动需要目标进程内载入器，可能只复现按键。",
+          "description": "主从同步：把 master 实例产生的输入事件**异步**投递到 slave 实例。\n1:N 扇出（2026-11-25）：同一 master 可对多个 slave 建链（星型多开同步），\n重复建链同一对幂等；slave=0 的取消操作视为撤掉该 master 的全部链路。\nenable 0 = 取消该 (master,slave) 链路（master 必须是当前 master，否则返回 0）；\nenable 1 = 建立。\n语义与限制（重要）：\n* 投递是**异步 + 可丢弃**的：输入是边沿事件，迟到的点击会点错地方，所以队列\n满（256 条/slave）时丢事件而不是阻塞主实例。丢弃数可从 InputSyncStatus 读到。\n* master == slave 会被拒绝（自己投自己会自我放大）。\n* master/slave 实例都要调过任意时间轴 API（如 InputSyncEnable）登记各自后端，\n否则链路建起来了但投不进去（投递打不到窗口会限流告警）。\n* slave 的绑定模式决定投递效果：WIN 语义（normal/windows）可完整复现；\nDX 模式的移动需要目标进程内载入器，可能只复现按键。",
           "params": [
             {
               "name": "master",
@@ -10714,7 +10714,7 @@
           "returns_summary": "ret: 1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）",
           "tool_schema": {
             "name": "InputSyncLink",
-            "description": "主从同步：把 master 实例产生的输入事件**异步**投递到 slave 实例。\nenable 0 = 取消（master 必须确实是当前的 master，否则返回 0）；\nenable 1 = 建立/改绑。\n语义与限制（重要）：\n* 投递是**异步 + 可丢弃**的：输入是边沿事件，迟到的点击会点错地方，所以队列\n满（256 条）时丢事件而不是阻塞主实例。丢弃数可从 InputSyncStatus 读到。\n* master == slave 会被拒绝（自己投自己会自我放大）。\n* slave 的绑定模式决定投递效果：WIN 语义（normal/windows）可完整复现；\nDX 模式的移动需要目标进程内载入器，可能只复现按键。",
+            "description": "主从同步：把 master 实例产生的输入事件**异步**投递到 slave 实例。\n1:N 扇出（2026-11-25）：同一 master 可对多个 slave 建链（星型多开同步），\n重复建链同一对幂等；slave=0 的取消操作视为撤掉该 master 的全部链路。\nenable 0 = 取消该 (master,slave) 链路（master 必须是当前 master，否则返回 0）；\nenable 1 = 建立。\n语义与限制（重要）：\n* 投递是**异步 + 可丢弃**的：输入是边沿事件，迟到的点击会点错地方，所以队列\n满（256 条/slave）时丢事件而不是阻塞主实例。丢弃数可从 InputSyncStatus 读到。\n* master == slave 会被拒绝（自己投自己会自我放大）。\n* master/slave 实例都要调过任意时间轴 API（如 InputSyncEnable）登记各自后端，\n否则链路建起来了但投不进去（投递打不到窗口会限流告警）。\n* slave 的绑定模式决定投递效果：WIN 语义（normal/windows）可完整复现；\nDX 模式的移动需要目标进程内载入器，可能只复现按键。",
             "parameters": {
               "type": "object",
               "properties": {
@@ -10747,7 +10747,7 @@
           "python_example": "op.InputSyncStatus()  # → (retjson)",
           "python_ctypes_name": "input_sync_status",
           "in_ctypes_binding": true,
-          "description": "主从链路诊断（本实例视角）：\n{\"ok\":1,\"enabled\":0/1,\"master\":,\"as_master_of\":N,\"as_slave_of\":N,\n\"async_dropped\":0,\"queue\":0}",
+          "description": "主从链路诊断（本实例视角）：\n{\"ok\":1,\"enabled\":0/1,\"master\":,\"as_master_of\":N,\"slaves\":[id,...],\n\"as_slave_of\":,\"async_dropped\":0,\"queue\":0}\nas_master_of 是 slave 数量（1:N 后不再是 slave id），slaves 列出全部 slave id。",
           "params": [
             {
               "name": "retjson",
@@ -10767,7 +10767,7 @@
           "returns_summary": "retjson: 出参：JSON 格式结果串",
           "tool_schema": {
             "name": "InputSyncStatus",
-            "description": "主从链路诊断（本实例视角）：\n{\"ok\":1,\"enabled\":0/1,\"master\":,\"as_master_of\":N,\"as_slave_of\":N,\n\"async_dropped\":0,\"queue\":0}",
+            "description": "主从链路诊断（本实例视角）：\n{\"ok\":1,\"enabled\":0/1,\"master\":,\"as_master_of\":N,\"slaves\":[id,...],\n\"as_slave_of\":,\"async_dropped\":0,\"queue\":0}\nas_master_of 是 slave 数量（1:N 后不再是 slave id），slaves 列出全部 slave id。",
             "parameters": {
               "type": "object",
               "properties": {},
@@ -14395,7 +14395,7 @@
           "python_example": "op.CvToBinary(src_file, dst_file)  # → (ret)",
           "python_ctypes_name": "cv_to_binary",
           "in_ctypes_binding": true,
-          "description": "Otsu 自动阈值二值化",
+          "description": "⚠ 名为 CvToBinary，实为\"形状掩码\"（供 CvShapeMatchTemplate 用）：alpha 优先转 mask，\n否则 Otsu 阈值 + 自动反相保证前景为白，不是中性二值化。通用二值化请用 CvThreshold。",
           "params": [
             {
               "name": "src_file",
@@ -14429,7 +14429,7 @@
           "returns_summary": "ret: 1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）",
           "tool_schema": {
             "name": "CvToBinary",
-            "description": "Otsu 自动阈值二值化",
+            "description": "⚠ 名为 CvToBinary，实为\"形状掩码\"（供 CvShapeMatchTemplate 用）：alpha 优先转 mask，\n否则 Otsu 阈值 + 自动反相保证前景为白，不是中性二值化。通用二值化请用 CvThreshold。",
             "parameters": {
               "type": "object",
               "properties": {
@@ -17238,6 +17238,1032 @@
               "type": "object",
               "properties": {},
               "required": []
+            }
+          }
+        },
+        {
+          "group": "ocr",
+          "group_name": "OCR 文字识别",
+          "name": "SetOcrMemoEnabled",
+          "signature": "SetOcrMemoEnabled(enable) → (ret)",
+          "python_example": "op.SetOcrMemoEnabled(enable)  # → (ret)",
+          "python_ctypes_name": "set_ocr_memo_enabled",
+          "in_ctypes_binding": true,
+          "description": "OCR 帧 memo（2026-11-26，默认关）：轮询场景（每隔几百 ms 对同一区域 OCR）画面未变时\n直接返回上次结果，跳过重复 det+rec。指纹 = 区域像素哈希 + kind/color/sim + 引擎代次 +\n字库代次 + 识别设置；任一变更自动失配，不会返回过期结果。\n也可用 SetOcrEngine argv \"--ocr_memo=1\" 开启，效果相同。hits/misses 供诊断命中率。",
+          "params": [
+            {
+              "name": "enable",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": ""
+            },
+            {
+              "name": "ret",
+              "type": "long*",
+              "dir": "out",
+              "json_type": "string",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns": [
+            {
+              "name": "ret",
+              "type": "long*",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns_summary": "ret: 1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）",
+          "tool_schema": {
+            "name": "SetOcrMemoEnabled",
+            "description": "OCR 帧 memo（2026-11-26，默认关）：轮询场景（每隔几百 ms 对同一区域 OCR）画面未变时\n直接返回上次结果，跳过重复 det+rec。指纹 = 区域像素哈希 + kind/color/sim + 引擎代次 +\n字库代次 + 识别设置；任一变更自动失配，不会返回过期结果。\n也可用 SetOcrEngine argv \"--ocr_memo=1\" 开启，效果相同。hits/misses 供诊断命中率。",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "enable": {
+                  "type": "number",
+                  "description": "long"
+                }
+              },
+              "required": [
+                "enable"
+              ]
+            }
+          }
+        },
+        {
+          "group": "ocr",
+          "group_name": "OCR 文字识别",
+          "name": "GetOcrMemoHits",
+          "signature": "GetOcrMemoHits() → (ret)",
+          "python_example": "op.GetOcrMemoHits()  # → (ret)",
+          "python_ctypes_name": "get_ocr_memo_hits",
+          "in_ctypes_binding": true,
+          "description": "",
+          "params": [
+            {
+              "name": "ret",
+              "type": "long*",
+              "dir": "out",
+              "json_type": "string",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns": [
+            {
+              "name": "ret",
+              "type": "long*",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns_summary": "ret: 1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）",
+          "tool_schema": {
+            "name": "GetOcrMemoHits",
+            "description": "OP 插件接口 GetOcrMemoHits",
+            "parameters": {
+              "type": "object",
+              "properties": {},
+              "required": []
+            }
+          }
+        },
+        {
+          "group": "ocr",
+          "group_name": "OCR 文字识别",
+          "name": "GetOcrMemoMisses",
+          "signature": "GetOcrMemoMisses() → (ret)",
+          "python_example": "op.GetOcrMemoMisses()  # → (ret)",
+          "python_ctypes_name": "get_ocr_memo_misses",
+          "in_ctypes_binding": true,
+          "description": "",
+          "params": [
+            {
+              "name": "ret",
+              "type": "long*",
+              "dir": "out",
+              "json_type": "string",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns": [
+            {
+              "name": "ret",
+              "type": "long*",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns_summary": "ret: 1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）",
+          "tool_schema": {
+            "name": "GetOcrMemoMisses",
+            "description": "OP 插件接口 GetOcrMemoMisses",
+            "parameters": {
+              "type": "object",
+              "properties": {},
+              "required": []
+            }
+          }
+        },
+        {
+          "group": "ocr",
+          "group_name": "OCR 文字识别",
+          "name": "YoloClassifyEx2",
+          "signature": "YoloClassifyEx2(x1, y1, x2, y2, top_k, json_options) → (retjson, ret)",
+          "python_example": "op.YoloClassifyEx2(x1, y1, x2, y2, top_k, json_options)  # → (retjson, ret)",
+          "python_ctypes_name": "yolo_classify_ex2",
+          "in_ctypes_binding": true,
+          "description": "json_options 形如 {\"class_ids\":[0,2],\"labels\":[\"person\"],\"max_results\":20}：\nclass_ids 与 labels 取并集，max_results 按 score/confidence 降序截断；\n空串 = 不过滤。非法 options 返回 -1（显式失败，不当作\"没结果\"）。\nJSON 在旧结构基础上：total 恒为过滤前条数、returned 为过滤后条数，\n每条多 index（原始下标）；segment/pose 条目多 cx/cy/w/h。\n分类：排序键为 score；segment/pose 为框 confidence；obb 为 confidence。",
+          "params": [
+            {
+              "name": "x1",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "区域左上角横坐标（物理像素；绑定窗口后为客户区坐标系）"
+            },
+            {
+              "name": "y1",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "区域左上角纵坐标（物理像素）"
+            },
+            {
+              "name": "x2",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "区域右下角横坐标（含）（物理像素）"
+            },
+            {
+              "name": "y2",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "区域右下角纵坐标（含）（物理像素）"
+            },
+            {
+              "name": "top_k",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": ""
+            },
+            {
+              "name": "json_options",
+              "type": "const wchar_t*",
+              "dir": "in",
+              "json_type": "string",
+              "doc": ""
+            },
+            {
+              "name": "retjson",
+              "type": "std::wstring&",
+              "dir": "out",
+              "json_type": "string",
+              "doc": "出参：JSON 格式结果串"
+            },
+            {
+              "name": "ret",
+              "type": "long*",
+              "dir": "out",
+              "json_type": "string",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns": [
+            {
+              "name": "retjson",
+              "type": "std::wstring&",
+              "doc": "出参：JSON 格式结果串"
+            },
+            {
+              "name": "ret",
+              "type": "long*",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns_summary": "retjson: 出参：JSON 格式结果串；ret: 1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）",
+          "tool_schema": {
+            "name": "YoloClassifyEx2",
+            "description": "json_options 形如 {\"class_ids\":[0,2],\"labels\":[\"person\"],\"max_results\":20}：\nclass_ids 与 labels 取并集，max_results 按 score/confidence 降序截断；\n空串 = 不过滤。非法 options 返回 -1（显式失败，不当作\"没结果\"）。\nJSON 在旧结构基础上：total 恒为过滤前条数、returned 为过滤后条数，\n每条多 index（原始下标）；segment/pose 条目多 cx/cy/w/h。\n分类：排序键为 score；segment/pose 为框 confidence；obb 为 confidence。",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "x1": {
+                  "type": "number",
+                  "description": "区域左上角横坐标（物理像素；绑定窗口后为客户区坐标系）"
+                },
+                "y1": {
+                  "type": "number",
+                  "description": "区域左上角纵坐标（物理像素）"
+                },
+                "x2": {
+                  "type": "number",
+                  "description": "区域右下角横坐标（含）（物理像素）"
+                },
+                "y2": {
+                  "type": "number",
+                  "description": "区域右下角纵坐标（含）（物理像素）"
+                },
+                "top_k": {
+                  "type": "number",
+                  "description": "long"
+                },
+                "json_options": {
+                  "type": "string",
+                  "description": "const wchar_t*"
+                }
+              },
+              "required": [
+                "x1",
+                "y1",
+                "x2",
+                "y2",
+                "top_k",
+                "json_options"
+              ]
+            }
+          }
+        },
+        {
+          "group": "ocr",
+          "group_name": "OCR 文字识别",
+          "name": "YoloClassifyFromFileEx2",
+          "signature": "YoloClassifyFromFileEx2(file_name, top_k, json_options) → (retjson, ret)",
+          "python_example": "op.YoloClassifyFromFileEx2(file_name, top_k, json_options)  # → (retjson, ret)",
+          "python_ctypes_name": "yolo_classify_from_file_ex2",
+          "in_ctypes_binding": true,
+          "description": "",
+          "params": [
+            {
+              "name": "file_name",
+              "type": "const wchar_t*",
+              "dir": "in",
+              "json_type": "string",
+              "doc": "文件路径；相对路径基于 SetPath 设定的全局目录解析"
+            },
+            {
+              "name": "top_k",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": ""
+            },
+            {
+              "name": "json_options",
+              "type": "const wchar_t*",
+              "dir": "in",
+              "json_type": "string",
+              "doc": ""
+            },
+            {
+              "name": "retjson",
+              "type": "std::wstring&",
+              "dir": "out",
+              "json_type": "string",
+              "doc": "出参：JSON 格式结果串"
+            },
+            {
+              "name": "ret",
+              "type": "long*",
+              "dir": "out",
+              "json_type": "string",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns": [
+            {
+              "name": "retjson",
+              "type": "std::wstring&",
+              "doc": "出参：JSON 格式结果串"
+            },
+            {
+              "name": "ret",
+              "type": "long*",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns_summary": "retjson: 出参：JSON 格式结果串；ret: 1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）",
+          "tool_schema": {
+            "name": "YoloClassifyFromFileEx2",
+            "description": "OP 插件接口 YoloClassifyFromFileEx2",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "file_name": {
+                  "type": "string",
+                  "description": "文件路径；相对路径基于 SetPath 设定的全局目录解析"
+                },
+                "top_k": {
+                  "type": "number",
+                  "description": "long"
+                },
+                "json_options": {
+                  "type": "string",
+                  "description": "const wchar_t*"
+                }
+              },
+              "required": [
+                "file_name",
+                "top_k",
+                "json_options"
+              ]
+            }
+          }
+        },
+        {
+          "group": "ocr",
+          "group_name": "OCR 文字识别",
+          "name": "YoloSegmentEx2",
+          "signature": "YoloSegmentEx2(x1, y1, x2, y2, conf, iou, json_options) → (retjson, ret)",
+          "python_example": "op.YoloSegmentEx2(x1, y1, x2, y2, conf, iou, json_options)  # → (retjson, ret)",
+          "python_ctypes_name": "yolo_segment_ex2",
+          "in_ctypes_binding": true,
+          "description": "",
+          "params": [
+            {
+              "name": "x1",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "区域左上角横坐标（物理像素；绑定窗口后为客户区坐标系）"
+            },
+            {
+              "name": "y1",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "区域左上角纵坐标（物理像素）"
+            },
+            {
+              "name": "x2",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "区域右下角横坐标（含）（物理像素）"
+            },
+            {
+              "name": "y2",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "区域右下角纵坐标（含）（物理像素）"
+            },
+            {
+              "name": "conf",
+              "type": "double",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "置信度阈值 0~1，低于该值的检测结果被丢弃"
+            },
+            {
+              "name": "iou",
+              "type": "double",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "IOU 重叠阈值 0~1，用于抑制重复检测框"
+            },
+            {
+              "name": "json_options",
+              "type": "const wchar_t*",
+              "dir": "in",
+              "json_type": "string",
+              "doc": ""
+            },
+            {
+              "name": "retjson",
+              "type": "std::wstring&",
+              "dir": "out",
+              "json_type": "string",
+              "doc": "出参：JSON 格式结果串"
+            },
+            {
+              "name": "ret",
+              "type": "long*",
+              "dir": "out",
+              "json_type": "string",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns": [
+            {
+              "name": "retjson",
+              "type": "std::wstring&",
+              "doc": "出参：JSON 格式结果串"
+            },
+            {
+              "name": "ret",
+              "type": "long*",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns_summary": "retjson: 出参：JSON 格式结果串；ret: 1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）",
+          "tool_schema": {
+            "name": "YoloSegmentEx2",
+            "description": "OP 插件接口 YoloSegmentEx2",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "x1": {
+                  "type": "number",
+                  "description": "区域左上角横坐标（物理像素；绑定窗口后为客户区坐标系）"
+                },
+                "y1": {
+                  "type": "number",
+                  "description": "区域左上角纵坐标（物理像素）"
+                },
+                "x2": {
+                  "type": "number",
+                  "description": "区域右下角横坐标（含）（物理像素）"
+                },
+                "y2": {
+                  "type": "number",
+                  "description": "区域右下角纵坐标（含）（物理像素）"
+                },
+                "conf": {
+                  "type": "number",
+                  "description": "置信度阈值 0~1，低于该值的检测结果被丢弃"
+                },
+                "iou": {
+                  "type": "number",
+                  "description": "IOU 重叠阈值 0~1，用于抑制重复检测框"
+                },
+                "json_options": {
+                  "type": "string",
+                  "description": "const wchar_t*"
+                }
+              },
+              "required": [
+                "x1",
+                "y1",
+                "x2",
+                "y2",
+                "conf",
+                "iou",
+                "json_options"
+              ]
+            }
+          }
+        },
+        {
+          "group": "ocr",
+          "group_name": "OCR 文字识别",
+          "name": "YoloSegmentFromFileEx2",
+          "signature": "YoloSegmentFromFileEx2(file_name, conf, iou, json_options) → (retjson, ret)",
+          "python_example": "op.YoloSegmentFromFileEx2(file_name, conf, iou, json_options)  # → (retjson, ret)",
+          "python_ctypes_name": "yolo_segment_from_file_ex2",
+          "in_ctypes_binding": true,
+          "description": "",
+          "params": [
+            {
+              "name": "file_name",
+              "type": "const wchar_t*",
+              "dir": "in",
+              "json_type": "string",
+              "doc": "文件路径；相对路径基于 SetPath 设定的全局目录解析"
+            },
+            {
+              "name": "conf",
+              "type": "double",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "置信度阈值 0~1，低于该值的检测结果被丢弃"
+            },
+            {
+              "name": "iou",
+              "type": "double",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "IOU 重叠阈值 0~1，用于抑制重复检测框"
+            },
+            {
+              "name": "json_options",
+              "type": "const wchar_t*",
+              "dir": "in",
+              "json_type": "string",
+              "doc": ""
+            },
+            {
+              "name": "retjson",
+              "type": "std::wstring&",
+              "dir": "out",
+              "json_type": "string",
+              "doc": "出参：JSON 格式结果串"
+            },
+            {
+              "name": "ret",
+              "type": "long*",
+              "dir": "out",
+              "json_type": "string",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns": [
+            {
+              "name": "retjson",
+              "type": "std::wstring&",
+              "doc": "出参：JSON 格式结果串"
+            },
+            {
+              "name": "ret",
+              "type": "long*",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns_summary": "retjson: 出参：JSON 格式结果串；ret: 1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）",
+          "tool_schema": {
+            "name": "YoloSegmentFromFileEx2",
+            "description": "OP 插件接口 YoloSegmentFromFileEx2",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "file_name": {
+                  "type": "string",
+                  "description": "文件路径；相对路径基于 SetPath 设定的全局目录解析"
+                },
+                "conf": {
+                  "type": "number",
+                  "description": "置信度阈值 0~1，低于该值的检测结果被丢弃"
+                },
+                "iou": {
+                  "type": "number",
+                  "description": "IOU 重叠阈值 0~1，用于抑制重复检测框"
+                },
+                "json_options": {
+                  "type": "string",
+                  "description": "const wchar_t*"
+                }
+              },
+              "required": [
+                "file_name",
+                "conf",
+                "iou",
+                "json_options"
+              ]
+            }
+          }
+        },
+        {
+          "group": "ocr",
+          "group_name": "OCR 文字识别",
+          "name": "YoloPoseEx2",
+          "signature": "YoloPoseEx2(x1, y1, x2, y2, conf, iou, json_options) → (retjson, ret)",
+          "python_example": "op.YoloPoseEx2(x1, y1, x2, y2, conf, iou, json_options)  # → (retjson, ret)",
+          "python_ctypes_name": "yolo_pose_ex2",
+          "in_ctypes_binding": true,
+          "description": "",
+          "params": [
+            {
+              "name": "x1",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "区域左上角横坐标（物理像素；绑定窗口后为客户区坐标系）"
+            },
+            {
+              "name": "y1",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "区域左上角纵坐标（物理像素）"
+            },
+            {
+              "name": "x2",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "区域右下角横坐标（含）（物理像素）"
+            },
+            {
+              "name": "y2",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "区域右下角纵坐标（含）（物理像素）"
+            },
+            {
+              "name": "conf",
+              "type": "double",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "置信度阈值 0~1，低于该值的检测结果被丢弃"
+            },
+            {
+              "name": "iou",
+              "type": "double",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "IOU 重叠阈值 0~1，用于抑制重复检测框"
+            },
+            {
+              "name": "json_options",
+              "type": "const wchar_t*",
+              "dir": "in",
+              "json_type": "string",
+              "doc": ""
+            },
+            {
+              "name": "retjson",
+              "type": "std::wstring&",
+              "dir": "out",
+              "json_type": "string",
+              "doc": "出参：JSON 格式结果串"
+            },
+            {
+              "name": "ret",
+              "type": "long*",
+              "dir": "out",
+              "json_type": "string",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns": [
+            {
+              "name": "retjson",
+              "type": "std::wstring&",
+              "doc": "出参：JSON 格式结果串"
+            },
+            {
+              "name": "ret",
+              "type": "long*",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns_summary": "retjson: 出参：JSON 格式结果串；ret: 1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）",
+          "tool_schema": {
+            "name": "YoloPoseEx2",
+            "description": "OP 插件接口 YoloPoseEx2",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "x1": {
+                  "type": "number",
+                  "description": "区域左上角横坐标（物理像素；绑定窗口后为客户区坐标系）"
+                },
+                "y1": {
+                  "type": "number",
+                  "description": "区域左上角纵坐标（物理像素）"
+                },
+                "x2": {
+                  "type": "number",
+                  "description": "区域右下角横坐标（含）（物理像素）"
+                },
+                "y2": {
+                  "type": "number",
+                  "description": "区域右下角纵坐标（含）（物理像素）"
+                },
+                "conf": {
+                  "type": "number",
+                  "description": "置信度阈值 0~1，低于该值的检测结果被丢弃"
+                },
+                "iou": {
+                  "type": "number",
+                  "description": "IOU 重叠阈值 0~1，用于抑制重复检测框"
+                },
+                "json_options": {
+                  "type": "string",
+                  "description": "const wchar_t*"
+                }
+              },
+              "required": [
+                "x1",
+                "y1",
+                "x2",
+                "y2",
+                "conf",
+                "iou",
+                "json_options"
+              ]
+            }
+          }
+        },
+        {
+          "group": "ocr",
+          "group_name": "OCR 文字识别",
+          "name": "YoloPoseFromFileEx2",
+          "signature": "YoloPoseFromFileEx2(file_name, conf, iou, json_options) → (retjson, ret)",
+          "python_example": "op.YoloPoseFromFileEx2(file_name, conf, iou, json_options)  # → (retjson, ret)",
+          "python_ctypes_name": "yolo_pose_from_file_ex2",
+          "in_ctypes_binding": true,
+          "description": "",
+          "params": [
+            {
+              "name": "file_name",
+              "type": "const wchar_t*",
+              "dir": "in",
+              "json_type": "string",
+              "doc": "文件路径；相对路径基于 SetPath 设定的全局目录解析"
+            },
+            {
+              "name": "conf",
+              "type": "double",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "置信度阈值 0~1，低于该值的检测结果被丢弃"
+            },
+            {
+              "name": "iou",
+              "type": "double",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "IOU 重叠阈值 0~1，用于抑制重复检测框"
+            },
+            {
+              "name": "json_options",
+              "type": "const wchar_t*",
+              "dir": "in",
+              "json_type": "string",
+              "doc": ""
+            },
+            {
+              "name": "retjson",
+              "type": "std::wstring&",
+              "dir": "out",
+              "json_type": "string",
+              "doc": "出参：JSON 格式结果串"
+            },
+            {
+              "name": "ret",
+              "type": "long*",
+              "dir": "out",
+              "json_type": "string",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns": [
+            {
+              "name": "retjson",
+              "type": "std::wstring&",
+              "doc": "出参：JSON 格式结果串"
+            },
+            {
+              "name": "ret",
+              "type": "long*",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns_summary": "retjson: 出参：JSON 格式结果串；ret: 1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）",
+          "tool_schema": {
+            "name": "YoloPoseFromFileEx2",
+            "description": "OP 插件接口 YoloPoseFromFileEx2",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "file_name": {
+                  "type": "string",
+                  "description": "文件路径；相对路径基于 SetPath 设定的全局目录解析"
+                },
+                "conf": {
+                  "type": "number",
+                  "description": "置信度阈值 0~1，低于该值的检测结果被丢弃"
+                },
+                "iou": {
+                  "type": "number",
+                  "description": "IOU 重叠阈值 0~1，用于抑制重复检测框"
+                },
+                "json_options": {
+                  "type": "string",
+                  "description": "const wchar_t*"
+                }
+              },
+              "required": [
+                "file_name",
+                "conf",
+                "iou",
+                "json_options"
+              ]
+            }
+          }
+        },
+        {
+          "group": "ocr",
+          "group_name": "OCR 文字识别",
+          "name": "YoloObbEx2",
+          "signature": "YoloObbEx2(x1, y1, x2, y2, conf, iou, json_options) → (retjson, ret)",
+          "python_example": "op.YoloObbEx2(x1, y1, x2, y2, conf, iou, json_options)  # → (retjson, ret)",
+          "python_ctypes_name": "yolo_obb_ex2",
+          "in_ctypes_binding": true,
+          "description": "",
+          "params": [
+            {
+              "name": "x1",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "区域左上角横坐标（物理像素；绑定窗口后为客户区坐标系）"
+            },
+            {
+              "name": "y1",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "区域左上角纵坐标（物理像素）"
+            },
+            {
+              "name": "x2",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "区域右下角横坐标（含）（物理像素）"
+            },
+            {
+              "name": "y2",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "区域右下角纵坐标（含）（物理像素）"
+            },
+            {
+              "name": "conf",
+              "type": "double",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "置信度阈值 0~1，低于该值的检测结果被丢弃"
+            },
+            {
+              "name": "iou",
+              "type": "double",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "IOU 重叠阈值 0~1，用于抑制重复检测框"
+            },
+            {
+              "name": "json_options",
+              "type": "const wchar_t*",
+              "dir": "in",
+              "json_type": "string",
+              "doc": ""
+            },
+            {
+              "name": "retjson",
+              "type": "std::wstring&",
+              "dir": "out",
+              "json_type": "string",
+              "doc": "出参：JSON 格式结果串"
+            },
+            {
+              "name": "ret",
+              "type": "long*",
+              "dir": "out",
+              "json_type": "string",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns": [
+            {
+              "name": "retjson",
+              "type": "std::wstring&",
+              "doc": "出参：JSON 格式结果串"
+            },
+            {
+              "name": "ret",
+              "type": "long*",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns_summary": "retjson: 出参：JSON 格式结果串；ret: 1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）",
+          "tool_schema": {
+            "name": "YoloObbEx2",
+            "description": "OP 插件接口 YoloObbEx2",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "x1": {
+                  "type": "number",
+                  "description": "区域左上角横坐标（物理像素；绑定窗口后为客户区坐标系）"
+                },
+                "y1": {
+                  "type": "number",
+                  "description": "区域左上角纵坐标（物理像素）"
+                },
+                "x2": {
+                  "type": "number",
+                  "description": "区域右下角横坐标（含）（物理像素）"
+                },
+                "y2": {
+                  "type": "number",
+                  "description": "区域右下角纵坐标（含）（物理像素）"
+                },
+                "conf": {
+                  "type": "number",
+                  "description": "置信度阈值 0~1，低于该值的检测结果被丢弃"
+                },
+                "iou": {
+                  "type": "number",
+                  "description": "IOU 重叠阈值 0~1，用于抑制重复检测框"
+                },
+                "json_options": {
+                  "type": "string",
+                  "description": "const wchar_t*"
+                }
+              },
+              "required": [
+                "x1",
+                "y1",
+                "x2",
+                "y2",
+                "conf",
+                "iou",
+                "json_options"
+              ]
+            }
+          }
+        },
+        {
+          "group": "ocr",
+          "group_name": "OCR 文字识别",
+          "name": "YoloObbFromFileEx2",
+          "signature": "YoloObbFromFileEx2(file_name, conf, iou, json_options) → (retjson, ret)",
+          "python_example": "op.YoloObbFromFileEx2(file_name, conf, iou, json_options)  # → (retjson, ret)",
+          "python_ctypes_name": "yolo_obb_from_file_ex2",
+          "in_ctypes_binding": true,
+          "description": "",
+          "params": [
+            {
+              "name": "file_name",
+              "type": "const wchar_t*",
+              "dir": "in",
+              "json_type": "string",
+              "doc": "文件路径；相对路径基于 SetPath 设定的全局目录解析"
+            },
+            {
+              "name": "conf",
+              "type": "double",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "置信度阈值 0~1，低于该值的检测结果被丢弃"
+            },
+            {
+              "name": "iou",
+              "type": "double",
+              "dir": "in",
+              "json_type": "number",
+              "doc": "IOU 重叠阈值 0~1，用于抑制重复检测框"
+            },
+            {
+              "name": "json_options",
+              "type": "const wchar_t*",
+              "dir": "in",
+              "json_type": "string",
+              "doc": ""
+            },
+            {
+              "name": "retjson",
+              "type": "std::wstring&",
+              "dir": "out",
+              "json_type": "string",
+              "doc": "出参：JSON 格式结果串"
+            },
+            {
+              "name": "ret",
+              "type": "long*",
+              "dir": "out",
+              "json_type": "string",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns": [
+            {
+              "name": "retjson",
+              "type": "std::wstring&",
+              "doc": "出参：JSON 格式结果串"
+            },
+            {
+              "name": "ret",
+              "type": "long*",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns_summary": "retjson: 出参：JSON 格式结果串；ret: 1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）",
+          "tool_schema": {
+            "name": "YoloObbFromFileEx2",
+            "description": "OP 插件接口 YoloObbFromFileEx2",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "file_name": {
+                  "type": "string",
+                  "description": "文件路径；相对路径基于 SetPath 设定的全局目录解析"
+                },
+                "conf": {
+                  "type": "number",
+                  "description": "置信度阈值 0~1，低于该值的检测结果被丢弃"
+                },
+                "iou": {
+                  "type": "number",
+                  "description": "IOU 重叠阈值 0~1，用于抑制重复检测框"
+                },
+                "json_options": {
+                  "type": "string",
+                  "description": "const wchar_t*"
+                }
+              },
+              "required": [
+                "file_name",
+                "conf",
+                "iou",
+                "json_options"
+              ]
             }
           }
         },
@@ -25234,6 +26260,128 @@
         {
           "group": "ocr",
           "group_name": "OCR 文字识别",
+          "name": "SetMemHandleCacheEnabled",
+          "signature": "SetMemHandleCacheEnabled(enable) → (ret)",
+          "python_example": "op.SetMemHandleCacheEnabled(enable)  # → (ret)",
+          "python_ctypes_name": "set_mem_handle_cache_enabled",
+          "in_ctypes_binding": true,
+          "description": "远程句柄缓存（2026-11-26，默认关）：启用后跨调用复用 OpenProcess 句柄\n（key=pid，10s 空闲 TTL + 进程创建时间校验防 pid 复用，容量 8 + 最久未用淘汰），\n高频读写场景（汇编循环连续 patch）省去每次 Attach 的句柄往返。\n只影响远程进程路径（hwnd≠0）；本进程读写不受影响。hits/misses 供诊断命中率。",
+          "params": [
+            {
+              "name": "enable",
+              "type": "long",
+              "dir": "in",
+              "json_type": "number",
+              "doc": ""
+            },
+            {
+              "name": "ret",
+              "type": "long*",
+              "dir": "out",
+              "json_type": "string",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns": [
+            {
+              "name": "ret",
+              "type": "long*",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns_summary": "ret: 1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）",
+          "tool_schema": {
+            "name": "SetMemHandleCacheEnabled",
+            "description": "远程句柄缓存（2026-11-26，默认关）：启用后跨调用复用 OpenProcess 句柄\n（key=pid，10s 空闲 TTL + 进程创建时间校验防 pid 复用，容量 8 + 最久未用淘汰），\n高频读写场景（汇编循环连续 patch）省去每次 Attach 的句柄往返。\n只影响远程进程路径（hwnd≠0）；本进程读写不受影响。hits/misses 供诊断命中率。",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "enable": {
+                  "type": "number",
+                  "description": "long"
+                }
+              },
+              "required": [
+                "enable"
+              ]
+            }
+          }
+        },
+        {
+          "group": "ocr",
+          "group_name": "OCR 文字识别",
+          "name": "GetMemHandleCacheHits",
+          "signature": "GetMemHandleCacheHits() → (ret)",
+          "python_example": "op.GetMemHandleCacheHits()  # → (ret)",
+          "python_ctypes_name": "get_mem_handle_cache_hits",
+          "in_ctypes_binding": true,
+          "description": "",
+          "params": [
+            {
+              "name": "ret",
+              "type": "long*",
+              "dir": "out",
+              "json_type": "string",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns": [
+            {
+              "name": "ret",
+              "type": "long*",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns_summary": "ret: 1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）",
+          "tool_schema": {
+            "name": "GetMemHandleCacheHits",
+            "description": "OP 插件接口 GetMemHandleCacheHits",
+            "parameters": {
+              "type": "object",
+              "properties": {},
+              "required": []
+            }
+          }
+        },
+        {
+          "group": "ocr",
+          "group_name": "OCR 文字识别",
+          "name": "GetMemHandleCacheMisses",
+          "signature": "GetMemHandleCacheMisses() → (ret)",
+          "python_example": "op.GetMemHandleCacheMisses()  # → (ret)",
+          "python_ctypes_name": "get_mem_handle_cache_misses",
+          "in_ctypes_binding": true,
+          "description": "",
+          "params": [
+            {
+              "name": "ret",
+              "type": "long*",
+              "dir": "out",
+              "json_type": "string",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns": [
+            {
+              "name": "ret",
+              "type": "long*",
+              "doc": "1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）"
+            }
+          ],
+          "returns_summary": "ret: 1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）",
+          "tool_schema": {
+            "name": "GetMemHandleCacheMisses",
+            "description": "OP 插件接口 GetMemHandleCacheMisses",
+            "parameters": {
+              "type": "object",
+              "properties": {},
+              "required": []
+            }
+          }
+        },
+        {
+          "group": "ocr",
+          "group_name": "OCR 文字识别",
           "name": "FileExists",
           "signature": "FileExists(file_name) → (ret)",
           "python_example": "op.FileExists(file_name)  # → (ret)",
@@ -27398,7 +28546,7 @@
           "python_example": "op.SetYoloEngine(path_of_engine, dll_name, argv)  # → ret",
           "python_ctypes_name": "set_yolo_engine",
           "in_ctypes_binding": true,
-          "description": "选择 YOLO 引擎并加载模型。统一入口：path_of_engine 直接传 .onnx 模型文件路径\n（dll_name 留空）即自动切进程内 ONNX 引擎，等价于 (\"onnx\", 模型路径, argv)。\n旧写法仍兼容：engine 以 \"onnx\" 开头=进程内 ONNX（dll_name=模型路径，空=内置资源段模型）；\n否则=远程 HTTP（http(s):// 完整/基础 URL 或别名 yolo/yolo_http 等）。\nONNX 类别名优先自动读取模型内嵌 metadata（ultralytics export 自带），无需 --labels；\n无 metadata 或非 ultralytics 导出时才需要 --labels=a,b,c 或 --labels=@classes.txt 兜底。\nargv 空格分隔，ONNX 另支持 --conf=0.25 --iou=0.45（detect 传 <=0 时的默认阈值）\n与 --threads=N（推理线程数，默认 0=交给 ORT 用物理核；多实例并发时建议压到 1~2\n免得 N 个会话各开满线程互相抢核。2026-11-21 实测放开线程比写死单线程快 3.5~4.8 倍）。\nGPU：--device=N 启用 DirectML（0=默认适配器）；需同版本 DML 版 onnxruntime.dll\n+ DirectML.dll。缺失时自动回退 CPU 并在日志标注，不返回失败；--device=cpu 可显式回 CPU。\n任务提示：--task=detect|segment|classify|pose|obb、--nc=N、--kpt=N（元数据缺失时）。",
+          "description": "选择 YOLO 引擎并加载模型。统一入口：path_of_engine 直接传 .onnx 模型文件路径\n（dll_name 留空）即自动切进程内 ONNX 引擎，等价于 (\"onnx\", 模型路径, argv)。\n旧写法仍兼容：engine 以 \"onnx\" 开头=进程内 ONNX（dll_name=模型路径，空=内置资源段模型）；\n否则=远程 HTTP（http(s):// 完整/基础 URL 或别名 yolo/yolo_http 等）。\nONNX 类别名优先自动读取模型内嵌 metadata（ultralytics export 自带），无需 --labels；\n无 metadata 或非 ultralytics 导出时才需要 --labels=a,b,c 或 --labels=@classes.txt 兜底。\nargv 空格分隔，ONNX 另支持 --conf=0.25 --iou=0.45（detect 传 <=0 时的默认阈值）\n与 --threads=N（推理线程数，默认 0=交给 ORT 用物理核；多实例并发时建议压到 1~2\n免得 N 个会话各开满线程互相抢核。2026-11-21 实测放开线程比写死单线程快 3.5~4.8 倍）。\nGPU：--device=N 启用 DirectML（0=默认适配器）；需同版本 DML 版 onnxruntime.dll\n+ DirectML.dll。缺失时自动回退 CPU 并在日志标注，不返回失败；--device=cpu 可显式回 CPU。\n任务提示：--task=detect|segment|classify|pose|obb、--nc=N、--kpt=N（元数据缺失时）。\n⚠ dll_name 形参实为**模型文件路径**（历史命名，不是 DLL）：SetYoloEngine(\"onnx\", \"D:/xx/best.onnx\", ...)。\n新代码推荐 YoloLoadModel + YoloUseModel（命名模型平台，见下）。",
           "params": [
             {
               "name": "path_of_engine",
@@ -27432,7 +28580,7 @@
           "returns_summary": "ret: 1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）",
           "tool_schema": {
             "name": "SetYoloEngine",
-            "description": "选择 YOLO 引擎并加载模型。统一入口：path_of_engine 直接传 .onnx 模型文件路径\n（dll_name 留空）即自动切进程内 ONNX 引擎，等价于 (\"onnx\", 模型路径, argv)。\n旧写法仍兼容：engine 以 \"onnx\" 开头=进程内 ONNX（dll_name=模型路径，空=内置资源段模型）；\n否则=远程 HTTP（http(s):// 完整/基础 URL 或别名 yolo/yolo_http 等）。\nONNX 类别名优先自动读取模型内嵌 metadata（ultralytics export 自带），无需 --labels；\n无 metadata 或非 ultralytics 导出时才需要 --labels=a,b,c 或 --labels=@classes.txt 兜底。\nargv 空格分隔，ONNX 另支持 --conf=0.25 --iou=0.45（detect 传 <=0 时的默认阈值）\n与 --threads=N（推理线程数，默认 0=交给 ORT 用物理核；多实例并发时建议压到 1~2\n免得 N 个会话各开满线程互相抢核。2026-11-21 实测放开线程比写死单线程快 3.5~4.8 倍）。\nGPU：--device=N 启用 DirectML（0=默认适配器）；需同版本 DML 版 onnxruntime.dll\n+ DirectML.dll。缺失时自动回退 CPU 并在日志标注，不返回失败；--device=cpu 可显式回 CPU。\n任务提示：--task=detect|segment|classify|pose|obb、--nc=N、--kpt=N（元数据缺失时）。",
+            "description": "选择 YOLO 引擎并加载模型。统一入口：path_of_engine 直接传 .onnx 模型文件路径\n（dll_name 留空）即自动切进程内 ONNX 引擎，等价于 (\"onnx\", 模型路径, argv)。\n旧写法仍兼容：engine 以 \"onnx\" 开头=进程内 ONNX（dll_name=模型路径，空=内置资源段模型）；\n否则=远程 HTTP（http(s):// 完整/基础 URL 或别名 yolo/yolo_http 等）。\nONNX 类别名优先自动读取模型内嵌 metadata（ultralytics export 自带），无需 --labels；\n无 metadata 或非 ultralytics 导出时才需要 --labels=a,b,c 或 --labels=@classes.txt 兜底。\nargv 空格分隔，ONNX 另支持 --conf=0.25 --iou=0.45（detect 传 <=0 时的默认阈值）\n与 --threads=N（推理线程数，默认 0=交给 ORT 用物理核；多实例并发时建议压到 1~2\n免得 N 个会话各开满线程互相抢核。2026-11-21 实测放开线程比写死单线程快 3.5~4.8 倍）。\nGPU：--device=N 启用 DirectML（0=默认适配器）；需同版本 DML 版 onnxruntime.dll\n+ DirectML.dll。缺失时自动回退 CPU 并在日志标注，不返回失败；--device=cpu 可显式回 CPU。\n任务提示：--task=detect|segment|classify|pose|obb、--nc=N、--kpt=N（元数据缺失时）。\n⚠ dll_name 形参实为**模型文件路径**（历史命名，不是 DLL）：SetYoloEngine(\"onnx\", \"D:/xx/best.onnx\", ...)。\n新代码推荐 YoloLoadModel + YoloUseModel（命名模型平台，见下）。",
             "parameters": {
               "type": "object",
               "properties": {
@@ -28749,7 +29897,7 @@
           "python_example": "op.YoloLoadModel(name, path, argv)  # → (retjson, ret)",
           "python_ctypes_name": "yolo_load_model",
           "in_ctypes_binding": true,
-          "description": "命名模型注册表：可同时加载多个模型，推理始终走当前 active 模型。\n兼容旧入口：SetYoloEngine 等价于 YoloLoadModel(\"default\", ...) 并激活。\n加载 .onnx（明文）或 .opymodel（OPYMOD01 加密包）。加密包从 argv 读 --password=xxx\n（密码不能含空格）；明文传了密码会被忽略。同名重复加载 = 替换旧模型。\nretjson：{\"ok\":1,\"name\":\"a\",\"task\":\"detect\",\"encrypted\":0,\"active\":1}",
+          "description": "命名模型注册表（⚠ 单推理会话）：可注册多份模型配置，推理始终走当前 active 模型；\n热切换 = 用该配置重载同一会话，不是多会话并行。\n兼容旧入口：SetYoloEngine 等价于 YoloLoadModel(\"default\", ...) 并激活。\n加载 .onnx（明文）或 .opymodel（OPYMOD01 加密包）。加密包从 argv 读 --password=xxx\n（密码不能含空格）；明文传了密码会被忽略。同名重复加载 = 替换旧模型。\nretjson：{\"ok\":1,\"name\":\"a\",\"task\":\"detect\",\"encrypted\":0,\"active\":1}",
           "params": [
             {
               "name": "name",
@@ -28802,7 +29950,7 @@
           "returns_summary": "retjson: 出参：JSON 格式结果串；ret: 1=成功 0=失败（失败原因开 set_show_error_msg(2) 查 cwd/__op.log）",
           "tool_schema": {
             "name": "YoloLoadModel",
-            "description": "命名模型注册表：可同时加载多个模型，推理始终走当前 active 模型。\n兼容旧入口：SetYoloEngine 等价于 YoloLoadModel(\"default\", ...) 并激活。\n加载 .onnx（明文）或 .opymodel（OPYMOD01 加密包）。加密包从 argv 读 --password=xxx\n（密码不能含空格）；明文传了密码会被忽略。同名重复加载 = 替换旧模型。\nretjson：{\"ok\":1,\"name\":\"a\",\"task\":\"detect\",\"encrypted\":0,\"active\":1}",
+            "description": "命名模型注册表（⚠ 单推理会话）：可注册多份模型配置，推理始终走当前 active 模型；\n热切换 = 用该配置重载同一会话，不是多会话并行。\n兼容旧入口：SetYoloEngine 等价于 YoloLoadModel(\"default\", ...) 并激活。\n加载 .onnx（明文）或 .opymodel（OPYMOD01 加密包）。加密包从 argv 读 --password=xxx\n（密码不能含空格）；明文传了密码会被忽略。同名重复加载 = 替换旧模型。\nretjson：{\"ok\":1,\"name\":\"a\",\"task\":\"detect\",\"encrypted\":0,\"active\":1}",
             "parameters": {
               "type": "object",
               "properties": {

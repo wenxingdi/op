@@ -10,12 +10,14 @@
 |---|---|
 | [最终收尾_清理与验证_20261124.md](2026-11/最终收尾_清理与验证_20261124.md) | **本仓库当前状态的唯一入口**：清理/缺陷/验证全景（7 个真缺陷、1.5 GB 清理、"刻意未删"清单、复验命令、当前全量基线 676/647/28/1） |
 | [CHANGELOG.md](CHANGELOG.md) | 本仓库自有迭代日志（基线：上游 0.4.8.3） |
-| [api_reference.html](api_reference.html) | **API 参考手册**：426 个接口按 10 服务组分类，含参数表/**取值语义注解**（1646/1695 参数，97.1%）/搜索 + 六语言调用示例（`scripts/gen_api_reference.py` 从 libop.h + PARAM_DOCS 注解层生成，勿手改）；纯文本镜像见 [api_llm.md](api_llm.md) |
-| [OP_API手册_20261123.md](2026-11/OP_API手册_20261123.md) | **C ABI 全量签名手册**：433 个 `OP_CALL` 导出按 34 分区逐条签名 + **8 个可运行使用案例**（生命周期/找图换算/OCR/时间轴/并发/多线程/Python/易语言），`scripts/gen_c_api_manual.py` 生成，勿手改；案例可用 `scripts/probes/verify_manual_examples.ps1` 编译校验 |
+| [api_reference.html](api_reference.html) | **API 参考手册**：440 个接口按 10 服务组分类，含参数表/**取值语义注解**（1700/1761 参数，96.5%）/搜索 + 六语言调用示例（`scripts/gen_api_reference.py` 从 libop.h + PARAM_DOCS 注解层生成，勿手改）；纯文本镜像见 [api_llm.md](api_llm.md) |
+| [OP_API手册_20261123.md](2026-11/OP_API手册_20261123.md) | **C ABI 全量签名手册**：441 个 `OP_CALL` 签名按 34 分区逐条收录（`include/op_c_api.h` 现有 447 个导出声明，6 条 OCR memo/内存句柄缓存新接口未归类，脚本会打印清单） + **8 个可运行使用案例**（生命周期/找图换算/OCR/时间轴/并发/多线程/Python/易语言），`scripts/gen_c_api_manual.py` 生成，勿手改；案例可用 `scripts/probes/verify_manual_examples.ps1` 编译校验 |
 
 > **v1→v2 更正（2026-11-09）**：本行原记「253 个接口 / 966/988 参数（97.8%）」，是 9 月建索引时的旧统计。按当前 `include/libop.h` 与生成器实测输出校正为 **310 个接口 / 1177/1177 参数（100%）**；服务组数 10 未变。数字取自 `scripts/gen_api_reference.py` 的 `total` 与「参数注解覆盖」两行，不是估算。
 >
 > **v2→v3 更正（2026-11-23）**：`libop.h` 已增至 **426 个接口**，参数注解 **1646/1695（97.1%）**（批 56~61 新增的 Draw/UIA/Asm/字库段 100%，剩余缺口在历史域的字库/截图类参数）。同时新增 C ABI 全量签名手册 `2026-11/OP_API手册_20261123.md`（433 条，取代 `2026-10/OP_API手册_20261015.md` 的 316 条手写版）。
+>
+> **v3→v4 更正（2026-11-27，第七十一批）**：批 62~70（单 DLL 化期间的 YOLO 任务族 Ex2、OCR memo、内存句柄缓存等）之后，`libop.h` 增至 **440 个接口**、参数注解 **1700/1761（96.5%）**（`scripts/gen_api_reference.py` 重新生成 `api_reference.html` / `api_llm.md` / `api_llm.json` 的实测 `total` 与覆盖行）；`include/op_c_api.h` 的导出声明增至 **447 个**，`scripts/gen_c_api_manual.py` 收录 **441 个**（`OpSetOcrMemoEnabled` / `OpGetOcrMemoHits` / `OpGetOcrMemoMisses` / `OpSetMemHandleCacheEnabled` / `OpGetMemHandleCacheHits` / `OpGetMemHandleCacheMisses` 尚无 `NEW_SECTIONS` 归类）。服务组数仍为 10。
 
 ## docs/2026-07 —— 环境搭建期
 
@@ -142,6 +144,7 @@
 |---|---|
 | [OCR模型基准_Dict素材6变体_20261126.md](2026-11/OCR模型基准_Dict素材6变体_20261126.md) | **单 DLL 模型选型基准**：Dict 素材库 23 图 × 6 变体（v6/v4/tiny × FP32/FP16）字准/耗时/体积全记录；**选型拍板 v6 small + FP16（16.27MB→单DLL 37.3MB，字准与 FP32 打平）**；v4（代际差+det FP16 爆炸）与 tiny（本素材字准 47~51%，论文基准不适用）均否决；含复测口径与公平性约定 |
 | [单DLL化_任务规划与风险可行性_20261126.md](2026-11/单DLL化_任务规划与风险可行性_20261126.md) | **单 DLL 化（把 ONNX Runtime 静态并入）+ FP16 模型压缩**的规划：现状实测账（3 文件 64.5/59.2MB）、方案 A/B/C 对比、R1~R10 风险清单、可行性结论（op 侧零改动——CMake 静态分支现成）、P0~P4 阶段规划、op-master 只读隔离硬规则与新文件夹结构建议；**P1.5 v4 降级评估已否决**（v6-FP16 无损、v4 代际差决定性、v4 det FP16 转换踩坑留档），单 DLL 模型内容拍板 v6 small + FP16 |
+| [单DLL化_交付报告_20261127.md](2026-11/单DLL化_交付报告_20261127.md) | **单 DLL 化收官交付**：x64/x86 双架构 × FP16/FP32 四版本（x64 FP16 47.5MB 推荐、x64 FP32 62.7MB、x86 FP16 41.9MB、x86 FP32 57.1MB），均只需自身一个文件；导出 469/459 **逐名一致**、源码零改动；OCR 精度 FP32 23/23 一致、FP16 21/23 且差异均在 master 本就误识别区域；685 用例网零新增失败；含 8 条排坑（gitcode 镜像取 ORT、`lib.exe` 合并 80+ 组件库、`ort_mutex.h` 补 `<chrono>`、`--enable_msvc_static_runtime` 解 /MD-/MT、re2 补编、eigen 换镜像、换模型必删 `ocr_models.rc.res`）、x86 C4319 坑与 `--compile_no_warning_as_error`、FP32 已部署 5 处目录与回滚路径 |
 
 ### 缺陷记录与环境诊断（抓到的真问题）
 
