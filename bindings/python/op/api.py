@@ -2435,6 +2435,54 @@ class Op:
         """OCR 帧 memo 未命中计数。"""
         return self._call_int("OpGetOcrMemoMisses")
 
+    # ---- 批 F（2026-12-11）：OCR 参数微调 8 项 ----
+    # ⚠ 这些都是**进程级全局参数**（存到实例的静态/全局调优槽，不是 per-handle 绑定状态），
+    # 设一次对同进程内所有 hwnd/窗口的后续 OCR 都生效；value=-1 表示回默认（与从未调用等价）。
+    def set_min_row_gap(self, value: int) -> bool:
+        """OCR 行投影分段的最少连续空白行数（全局）：调大 = 更少更长的行块（把被空隙切碎的行并起来）。
+
+        value=-1 回默认，>=0 生效（>4096 非法）；返回 False 表示值非法（**现值保持不变**）或 handle 空。
+        """
+        return self._call_ok("OpSetMinRowGap", int(value))
+
+    def set_min_col_gap(self, value: int) -> bool:
+        """OCR 列投影分段的最少连续空白列数（全局）：调大 = 更少更长的列块。value=-1 回默认。"""
+        return self._call_ok("OpSetMinColGap", int(value))
+
+    def set_word_gap(self, value: int) -> bool:
+        """列分段后相邻字块间隙 <= N 就并成一个词块（同一行内的"词"粒度，全局）。value=-1 回默认。"""
+        return self._call_ok("OpSetWordGap", int(value))
+
+    def set_word_line_height(self, value: int) -> bool:
+        """词块高度上限（全局），超过即丢弃（挡多行粘连/噪声块）。
+
+        ⚠ 0 是**合法值**（上限为 0 → 全过滤，通常用于排查）；value=-1 才是回默认。
+        """
+        return self._call_ok("OpSetWordLineHeight", int(value))
+
+    def set_exact_ocr(self, value: int) -> bool:
+        """字库 OCR（ocr/ocr_ex）强制逐位精确匹配，忽略调用方传的 sim（全局）。
+
+        只接受 -1（回默认）/ 0（容错）/ 1（精确）三个值，其余返回 False 且现值不变。
+        """
+        return self._call_ok("OpSetExactOcr", int(value))
+
+    def set_row_gap_no_dict(self, value: int) -> bool:
+        """免字库路径（get_words_no_dict）专用的行间距，覆盖 set_min_row_gap；未设时回落通用值。value=-1 回默认。"""
+        return self._call_ok("OpSetRowGapNoDict", int(value))
+
+    def set_col_gap_no_dict(self, value: int) -> bool:
+        """免字库路径（get_words_no_dict）专用的列间距，覆盖 set_min_col_gap；未设时回落通用值。value=-1 回默认。"""
+        return self._call_ok("OpSetColGapNoDict", int(value))
+
+    def set_dict_pwd(self, password: str = "") -> bool:
+        """.dict 字库文件的读写密码（全局）：设了之后 save_dict 写 AES-256-GCM 密文、set_dict 只认密文。
+
+        空串/None = 清除密码回到明文读写。设了密码后读到明文 .dict 或密码错 → 读失败，**不会静默降级**。
+        密码只以 set/长度形式出现在 ocr_last_profile() 的 tuning 里，绝不回明文。
+        """
+        return self._call_ok("OpSetDictPwd", "" if password is None else str(password))
+
     def set_yolo_engine(self, path_of_engine: str | Path, dll_name: str, argv: str) -> bool:
         """旧式模型加载入口（保留兼容）。
 
@@ -3449,6 +3497,21 @@ class Op:
     def ocr_last_profile(self) -> str:
         """上一次 OCR 的分项耗时 JSON（det/rec/cls 各多少 ms）。"""
         return self._call_string("OpOcrLastProfile")
+
+    def ocr_tuning(self) -> dict:
+        """从 ocr_last_profile() 的 JSON 里取出 "tuning" 对象（批 F 的 8 项 OCR 参数当前值）。
+
+        字段：min_row_gap/min_col_gap/word_gap/word_line_height/exact_ocr/row_gap_no_dict/
+        col_gap_no_dict/dict_pwd_set/dict_pwd_len（-1 表示该项未设置；密码只回 set 标志与长度）。
+        当前还没跑过 OCR（profile 为空）或 JSON 里没有 tuning 时返回空 dict。
+        """
+        raw = self.ocr_last_profile()
+        try:
+            data = json.loads(raw) if raw else {}
+        except ValueError:
+            return {}
+        tuning = data.get("tuning") if isinstance(data, dict) else None
+        return tuning if isinstance(tuning, dict) else {}
 
     def auto_ocr_from_file(self, file_name: str | Path, color_format: str, sim: float) -> str:
         """文件版免字库 OCR：color_format 为空=原图直识，非空=按颜色二值化。"""
