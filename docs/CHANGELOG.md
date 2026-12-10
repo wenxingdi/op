@@ -3,6 +3,64 @@
 > 基线：上游 0.4.8.3（6d6b285，2026-07-07）。以下为本仓库自有迭代记录。
 > 位置：`docs/CHANGELOG.md`（已纳入版本库，每次 fix/feat 提交后追加）；`doc2/CHANGELOG.md` 为历史副本（doc2/ 在 .gitignore）。
 
+### 2026-12-10 第七十三批（fix：系统录制轮询通道漏录注入轨迹 + 序列化越界）
+
+第八批"键鼠录制"上线后，实机验收发现两个**只有在真实业务路径下才会暴露**的缺陷。
+
+#### 1. 轮询补点通道绕过了注入过滤（功能语义错）
+
+`SystemInputRecorder` 有两条采集通道：
+
+| 通道 | 判据 | 能否识别注入 |
+|---|---|---|
+| 钩子 `WH_MOUSE_LL/WH_KEYBOARD_LL` | `MSLLHOOKSTRUCT.flags & LLMHF_INJECTED` | 能 |
+| 轮询补点 (`poll_interval_ms`) | 只 `GetCursorPos()` | **不能** |
+
+于是 `capture_injected=0`（默认"只录真人"）时，程序注入一段鼠标轨迹 → 钩子把每条都滤掉 →
+**轮询把每个位置当成真实移动补一条**。用户看到的是：明明关掉了注入采集，还是录到一条完整的机器轨迹。
+实测一次 30 步注入，录到 **30 条**，全部来自轮询通道。
+
+修法（`libop/input/SystemInputRecorder.cpp`）：
+
+- `Impl::injected_quiet_until_ticks` + `Impl::kInjectedQuietMs = 40`：钩子每滤掉一条注入事件
+  就把"轮询静默截止时刻"往后推 40ms（连续注入会不断续期）。
+- 真实（非注入）事件调用 `note_real_input()` 立刻清零 —— **基准是否可信必须由事件本身重置**。
+- 轮询在静默期内不补点；静默刚解除时若 `last_valid == false`，只把当前位置登记为新基准、
+  不落盘。
+
+后两条是踩出来的：只做第一步时，窗口刚过期轮询仍拿"窗口前的旧位置"当基准，把整段注入位移
+当成一次跳跃补 1 条；改成窗口内置 `last_valid=false` 后，下一次轮询又把**当前**（仍是注入后的）
+位置当基准落盘，漏 2 条（相隔 724ms）。所以"抑制到看见第一条真实事件为止"才是正确语义。
+
+- 新用例 `SystemInputRecorderHookTest.PollChannelDoesNotLeakInjectedMovement`：
+  `poll_interval_ms=8` + `capture_injected=0`，注入 12 步位移，断言 `stats().events == 0`。
+  **注意**：已有的 `InjectedEventsFilteredByDefault` 用的是 `poll_interval_ms=0`，根本不走轮询，
+  恰好绕开了本缺陷 —— 这就是为什么旧用例全绿而功能是坏的。
+- **反向验证**：加 `OP_DISABLE_QUIET` 短路 `note_injected_input` 后重跑 →
+  用例报"轮询通道把注入轨迹补录进来了 **11** 条"并 FAILED；恢复后 PASS。
+
+#### 2. `OpInputRecordSystemEx` 的 STATE/STOP 返回非法 JSON
+
+`swprintf_s` 里用裸 `%s` 塞 Windows 路径，`D:\AutoPro\...` 反斜杠产生 `\A` 非法转义 →
+Python `json.loads` 直接抛 `Invalid \escape`。改为先拼前缀、再用 `json_escape()` 拼路径；
+`last_error()` 同样处理。
+
+#### 3. 补齐 Python 绑定
+
+`bindings/python/op/_ffi.py` 缺 4 个 `OP_CALL` 原型（`OpInputRecordSystem` /
+`OpInputRecordSystemEx` / `OpSetPlaybackSmooth` / `OpGetPlaybackSmooth`）。
+ctypes 缺原型会按 `int` 返回并**截断指针**，在 x64 上表现为随机崩溃而非报错。
+
+#### 验证
+
+- 端到端（`workbench/sysrec_verify.py`，用 OP 自己的 `move_to` 当注入器，与真实业务同路径）：
+  - A `capture_injected=0` + 注入 → `events=0`、`skipped=30`
+  - B `capture_injected=1` + 注入 → `events=31`，`sx/sy`、`hwnd` 齐全
+  - C/D 引点开关：`LOAD=31`，`smooth_on=113`，`smooth_off=31`
+- 全量回归：**832 用例 / 803 PASS / 2 FAILED**，两条均为既有项
+  （`HookCaptureTest.BindLoadsMissingGraphicsAndInputModulesOnDemand` 环境项、
+  `CaptureModeTest.DownCpuAddsDelayAfterEachCapture` 时序抖动，单跑 PASS）。
+
 ### 2026-12-10 第七十二批（feat：dx 插件功能增强规划全量落地 —— 8 组新能力 + dx 注入 + VNC 远程绑定）
 
 依据 `workbench/dx_plugin/功能增强规划.md`（对照大漠 dx 插件补齐），本批把规划里除 `@nodet`（已存在）外的
