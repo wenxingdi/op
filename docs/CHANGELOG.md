@@ -3,6 +3,69 @@
 > 基线：上游 0.4.8.3（6d6b285，2026-07-07）。以下为本仓库自有迭代记录。
 > 位置：`docs/CHANGELOG.md`（已纳入版本库，每次 fix/feat 提交后追加）；`doc2/CHANGELOG.md` 为历史副本（doc2/ 在 .gitignore）。
 
+### 2026-12-10 第七十九批（feat：批D-1 图像句柄池地基 —— OpenCV 系从「文件进出」升级为「句柄进出」）
+
+**为什么做**：现有 39 个 `OpCv*` 全是 `src_file → dst_file` 文件级接口，无法串联运算，也无法与
+截图/OCR/YOLO 共享同一帧（每调用一次都要落一次盘）。dx 的 `Cv*`/`Np*` 能互传 `int` 句柄，靠的
+就是一个全局句柄表。这是批次 D 的地基，也是 `to_numpy`/`from_numpy`（下一段）的前提。
+OpenCV 早已静态链接进单 DLL（`opencv_core500` + `opencv_imgproc500`），**句柄池本身零体积增量**。
+
+**一、新增 6 个 C API（全部裸名导出，`dumpbin /exports` 已核）**
+
+| C API | 说明 |
+|---|---|
+| `OpCvImread(handle, path, flags)` | 读图入池，返回句柄；失败返回 0。`flags<=0` 视为 `IMREAD_UNCHANGED`（0 不是 `imdecode` 合法值，不能直接透传） |
+| `OpCvFromBuffer(handle, data, w, h, channels, dtype)` | 裸内存入池（深拷贝，调用方 buffer 可立即释放） |
+| `OpCvClone(handle, src)` | 深拷贝出一条独立句柄 |
+| `OpCvGetInfo(handle, img, *w, *h, *c, *dtype, *ret)` | 取尺寸/通道/类型；非法或陈旧句柄返回 0（与「尺寸为 0」区分） |
+| `OpCvGetData(handle, img)` | 取像素首地址（零拷贝） |
+| `OpCvRelease(handle, img)` | 释放；重复释放/陈旧句柄返回 0 |
+
+实现：`libop/opencv/OpCvHandles.h`（76 行）+ `.cpp`（187 行），`OpCvHandlePool` 单例。
+
+**二、四个设计契约（写进头文件与实现注释）**
+
+1. **句柄单调递增、永不复用**（`std::atomic<int64_t> next_handle_{1}` + `fetch_add`）：Release 后的
+   陈旧句柄必然查找失败。复用句柄会让「陈旧句柄必须失败」这条反向断言无法成立。
+2. **上限 4096**（`kMaxHandles`）：超限 `insert` 返回 0，进程级泄漏退化为**显式失败**而非慢速 OOM。
+3. **dtype 对外口径 0=uint8 / 1=int32 / 2=float32 / 3=float64**，与 OpenCV depth 解耦
+   （内部映射 `CV_8U/CV_32S/CV_32F/CV_64F`）；遇到未知 depth 让 `OpCvGetInfo` 返回 0，不瞎编一个。
+4. **`get()` 返回 `cv::Mat` 浅拷贝**（引用计数保活）：调用方持有期间即便并发 Release 也不会 UAF；
+   `OpCvGetData` 的裸指针则**不持引用**，Release 后立即失效——调用方必须先拷走（已三处写明）。
+
+**三、两个踩坑（都写进注释防复发）**
+
+- **中文路径**：`cv::imread` 的 `std::string` 入参在 Windows 下按 ANSI 解释，中文/日文路径打不开。
+  必须 `_wfopen_s(..., L"rb")` 全量读入 + `cv::imdecode`（既有 `opcv::helpers::loadImageFromFile` 同款）。
+  测试侧造图同理不能用 `cv::imwrite`，改 `_wfopen_s` + `cv::imencode(".bmp")`。
+- **行步长**：`matFromBuffer` 用 `CV_ELEM_SIZE(type) * width`（含通道数）。另注意
+  `cv::Mat(rows, cols, type)` 这个构造**会分配整幅图像**，不能拿它当「只算步长」的探针。
+
+**四、验证**
+
+- 新增 `tests/cv_handle_test.cpp`（suite `CvHandleTest`，8 条）：BMP 落盘 → Imread → GetInfo/GetData
+  逐像素校验 → Clone 独立 → **Release 后 GetInfo/GetData 必须失败** → FromBuffer 像素级往返 →
+  通道/dtype 映射 → 入池后改源 buffer 不影响池内（证明深拷贝）→ 中文路径 → 超 4096 上限拒绝 →
+  非法入参全拒绝。**8 tests / 8 PASSED**。
+- **反向验证**（仓库约定「故意改错必须 FAIL」）：把 `OpCvGetInfo` 的 empty 分支改成伪造
+  `width=4,height=4,channels=3,ret=1,return 1` → 重编译 → **2 FAILED**
+  （`CloneIsIndependentAndStaleHandleFails`、`RejectsInvalidHandleInputs`），还原后回到 8/8。
+  说明断言真在验行为，不是恒真。
+- **全量回归**：`866 tests / 847 PASSED / 19 SKIPPED / 0 FAILED`（135 s；排除本机会崩的
+  `RunAppLaunchesShortcut`）。中途一次 run 出现过 `WgcTest.NormalAutoCapturesPlainWindows` 红，
+  单独起进程连跑 3 次全 PASS、`WgcTest.*` 整套也 PASS，属 CLAUDE.md 记载的 WGC 进程级熔断/隔离
+  抖动，与本次改动无关（未碰 `libop/capture/`）。
+
+**五、已知边界（未做，如实记录）**
+
+1. 句柄是「本池发出的 int64」而非类型安全句柄：跨池/伪造值查不到即返回 0（实际安全），但没有
+   magic + 世代号校验。
+2. `OpCvGetData` 不带尺寸，只能配 `OpCvGetInfo` 用；按猜测尺寸读会越界。加运行时护栏需每像素记账，
+   会拖慢热路径，故只做契约约束。
+
+**下一步（批 D-2）**：`to_numpy`/`from_numpy` 零拷贝桥 —— 用 `numpy.ctypeslib.as_array` 包这两个导出，
+并用 ndarray 的 `base` 挂住句柄生命周期（`__del__` 里 `OpCvRelease`）以杜绝 use-after-free。
+
 ### 2026-12-10 第七十八批（feat：批B 窗口枚举/鼠标模拟 + Python 绑定三层补齐；补记批 A/C）
 
 > 批 A（INI 全家桶 + RGB2BGR/BGR2RGB，`8b81d9d`）与批 C（系统信息 30 接口，`44edb70`）

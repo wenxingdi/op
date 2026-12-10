@@ -12,6 +12,9 @@
 #include "../base/Utils.h"
 #include "binding/BindingSession.h"
 #include "image/Image.h"
+// 图像句柄池（批次 D 2026-12-10）：OpCvImread/FromBuffer/Clone/GetInfo/GetData/Release 的实现底座。
+// 头文件自带 <opencv2/core.hpp>，与 op/OpOpenCv.cpp 同口径（OpenCV 已是硬依赖）。
+#include "../opencv/OpCvHandles.h"
 // 时间轴层：OpInputBusIdentity 需要 InputEventBus 的完整定义（跨模块唯一性诊断）
 #include "input/InputEventBus.h"
 
@@ -3898,6 +3901,150 @@ int OP_CALL OpReleaseRef(op_handle handle, int *ret) {
         op.ReleaseRef(r);
         out_int(ret, *r);
     });
+}
+
+/* ============================ 图像句柄池（批次 D 2026-12-10）============================ */
+// 把 OpenCV 系从「文件进出」升级为「句柄进出」的地基：句柄是进程级 int64 不透明值，
+// 从 1 起单调递增且永不复用（Release 后的陈旧句柄必然查找失败，不会指向新图）。
+//
+// 实现约束（同上方 YOLO Ex2 段）：本段必须留在 extern "C" 块内 —— 移出去会变成 C++ 修饰名，
+// x64 下 Python/易语言按裸名 GetProcAddress 找不到（2026-11-21 踩过的坑）。
+//
+// 生命周期契约：
+// - OpCvGetData 返回池内 cv::Mat 的首地址，**OpCvRelease 之后立即失效**，调用方必须先拷贝；
+// - 句柄不随 op_handle（OpCreate/OpDestroy）销毁，进程退出前应逐个 OpCvRelease，
+//   否则最多占满 4096 个句柄上限（此后 OpCvImread/FromBuffer/Clone 一律返回 0）。
+
+// 句柄与 op_handle（指针宽度）互转：进程级句柄池的 int64 值以裸指针形态跨 C 边界传递。
+// static：不给 DLL 加符号，避免和本文件其他 static 助手撞名。
+static int64_t cv_handle_of(op_handle img) {
+    return static_cast<int64_t>(reinterpret_cast<intptr_t>(img));
+}
+
+static op_handle cv_handle_wrap(int64_t h) {
+    return reinterpret_cast<op_handle>(static_cast<intptr_t>(h));
+}
+
+op_handle OP_CALL OpCvImread(op_handle handle, const wchar_t *path, int flags) {
+    if (!handle || !path)
+        return nullptr;
+    CallScope scope(handle);
+    try {
+        cv::Mat mat;
+        if (!opcv::imreadToMat(std::wstring(safe_text(path)), flags, mat) || mat.empty())
+            return nullptr;
+        const int64_t h = opcv::OpCvHandlePool::instance().insert(std::move(mat));
+        return h > 0 ? cv_handle_wrap(h) : nullptr;
+    } catch (const std::exception &e) {
+        setlog("op_c_api: exception in OpCvImread: %s", e.what());
+        return nullptr;
+    } catch (...) {
+        setlog("op_c_api: unknown exception in OpCvImread");
+        return nullptr;
+    }
+}
+
+op_handle OP_CALL OpCvFromBuffer(op_handle handle, const void *data, int width, int height, int channels, int dtype) {
+    if (!handle)
+        return nullptr;
+    CallScope scope(handle);
+    try {
+        cv::Mat mat = opcv::matFromBuffer(data, width, height, channels, dtype);
+        if (mat.empty())
+            return nullptr;
+        const int64_t h = opcv::OpCvHandlePool::instance().insert(std::move(mat));
+        return h > 0 ? cv_handle_wrap(h) : nullptr;
+    } catch (const std::exception &e) {
+        setlog("op_c_api: exception in OpCvFromBuffer: %s", e.what());
+        return nullptr;
+    } catch (...) {
+        setlog("op_c_api: unknown exception in OpCvFromBuffer");
+        return nullptr;
+    }
+}
+
+op_handle OP_CALL OpCvClone(op_handle handle, op_handle src) {
+    if (!handle)
+        return nullptr;
+    CallScope scope(handle);
+    try {
+        // 池里 get() 出来的是浅拷贝，这里再深拷贝一次：两条句柄必须互不影响
+        // （调用方可能拿 Clone 的结果做破坏性处理，不能穿透回源图）。
+        const cv::Mat source = opcv::OpCvHandlePool::instance().get(cv_handle_of(src));
+        if (source.empty())
+            return nullptr;
+        const int64_t h = opcv::OpCvHandlePool::instance().insert(source.clone());
+        return h > 0 ? cv_handle_wrap(h) : nullptr;
+    } catch (const std::exception &e) {
+        setlog("op_c_api: exception in OpCvClone: %s", e.what());
+        return nullptr;
+    } catch (...) {
+        setlog("op_c_api: unknown exception in OpCvClone");
+        return nullptr;
+    }
+}
+
+int OP_CALL OpCvGetInfo(op_handle handle, op_handle img, int *width, int *height, int *channels, int *dtype, int *ret) {
+    out_int(width, 0);
+    out_int(height, 0);
+    out_int(channels, 0);
+    out_int(dtype, 0);
+    out_int(ret, 0);
+    if (!handle)
+        return 0;
+    CallScope scope(handle);
+    try {
+        const cv::Mat mat = opcv::OpCvHandlePool::instance().get(cv_handle_of(img));
+        if (mat.empty())
+            return 0; // 陈旧/非法句柄：显式失败，与「尺寸为 0」区分
+        const int depth_code = opcv::opDtypeFromDepth(mat.depth());
+        if (depth_code < 0)
+            return 0;
+        out_int(width, mat.cols);
+        out_int(height, mat.rows);
+        out_int(channels, mat.channels());
+        out_int(dtype, depth_code);
+        out_int(ret, 1);
+        return 1;
+    } catch (const std::exception &e) {
+        setlog("op_c_api: exception in OpCvGetInfo: %s", e.what());
+        return 0;
+    } catch (...) {
+        setlog("op_c_api: unknown exception in OpCvGetInfo");
+        return 0;
+    }
+}
+
+void *OP_CALL OpCvGetData(op_handle handle, op_handle img) {
+    if (!handle)
+        return nullptr;
+    CallScope scope(handle);
+    try {
+        // 契约：返回的裸指针在 OpCvRelease 之前有效；本函数不持有引用，调用方必须自己在
+        // Release 前把数据拷走（多线程场景请先 OpCvGetInfo 拿到尺寸再 memcpy）。
+        return opcv::OpCvHandlePool::instance().get_data(cv_handle_of(img));
+    } catch (const std::exception &e) {
+        setlog("op_c_api: exception in OpCvGetData: %s", e.what());
+        return nullptr;
+    } catch (...) {
+        setlog("op_c_api: unknown exception in OpCvGetData");
+        return nullptr;
+    }
+}
+
+int OP_CALL OpCvRelease(op_handle handle, op_handle img) {
+    if (!handle)
+        return 0;
+    CallScope scope(handle);
+    try {
+        return opcv::OpCvHandlePool::instance().release(cv_handle_of(img)) ? 1 : 0;
+    } catch (const std::exception &e) {
+        setlog("op_c_api: exception in OpCvRelease: %s", e.what());
+        return 0;
+    } catch (...) {
+        setlog("op_c_api: unknown exception in OpCvRelease");
+        return 0;
+    }
 }
 }
 }

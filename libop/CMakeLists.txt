@@ -381,6 +381,9 @@ if(OP_HAS_OPENCV AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/opencv/TemplateMatcher.
   set(OP_OPENCV_SOURCES
     "opencv/OpenCvBridge.cpp"
     "opencv/OpenCvHelpers.cpp"
+    # 图像句柄池（批次 D 2026-12-10）：OpCvImread/FromBuffer/Clone/GetInfo/GetData/Release 的底座。
+    # 进程级 cv::Mat 表，句柄单调递增、永不复用。
+    "opencv/OpCvHandles.cpp"
     "opencv/TemplateMatcher.cpp"
   )
 endif()

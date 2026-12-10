@@ -323,6 +323,13 @@ if(OP_HAS_OPENCV_SOURCES AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/opencv_test.cpp
   )
 endif()
 
+# 批 D（2026-12-10）：图像句柄池端到端 —— 落盘造图 → OpCvImread → GetInfo/GetData 像素校验
+# → Clone 独立 → 陈旧句柄必须失败（反向断言）→ FromBuffer 往返 → 上限拒绝 → 中文路径。
+# 依赖 OpenCV（测试侧自己用 cv::imencode 造 BMP 并逐字节对拍），故与 opencv_test 同门槛。
+if(OP_HAS_OPENCV_SOURCES AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/cv_handle_test.cpp")
+  list(APPEND OP_TEST_SOURCES "cv_handle_test.cpp")
+endif()
+
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/keypad/edit_control_keypad_test.cpp")
   list(APPEND OP_TEST_SOURCES "keypad/edit_control_keypad_test.cpp")
 endif()

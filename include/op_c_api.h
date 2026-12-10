@@ -518,6 +518,20 @@ OP_C_API const wchar_t *OP_CALL OpCvMatchTemplateRot(op_handle handle, int x, in
                                                      const wchar_t *template_name, const wchar_t *angles,
                                                      double threshold, int method, int color_mode);
 
+// ---- 图像句柄池（批次 D 2026-12-10）----
+// 把 OpenCV 系从「文件进出」升级为「句柄进出」：句柄是进程级的 int64 不透明值（转成 op_handle
+// 传递），从 1 起单调递增且永不复用 —— 已 Release 的陈旧句柄一律返回失败，不会指向新图。
+// 进程内共享上限 4096 个句柄，超限返回 0（失败）。
+// 生命周期契约：OpCvRelease 之后该句柄的 OpCvGetData 裸指针立即失效，调用方必须先拷贝走数据。
+OP_C_API op_handle OP_CALL OpCvImread(op_handle handle, const wchar_t *path, int flags);
+OP_C_API op_handle OP_CALL OpCvFromBuffer(op_handle handle, const void *data, int width, int height, int channels,
+                                          int dtype);
+OP_C_API op_handle OP_CALL OpCvClone(op_handle handle, op_handle src);
+OP_C_API int OP_CALL OpCvGetInfo(op_handle handle, op_handle img, int *width, int *height, int *channels, int *dtype,
+                                 int *ret);
+OP_C_API void *OP_CALL OpCvGetData(op_handle handle, op_handle img);
+OP_C_API int OP_CALL OpCvRelease(op_handle handle, op_handle img);
+
 // OCR
 OP_C_API int OP_CALL OpSetOcrEngine(op_handle handle, const wchar_t *path_of_engine, const wchar_t *dll_name,
                                     const wchar_t *argv);
