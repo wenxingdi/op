@@ -416,6 +416,11 @@ def _bind(dll: ctypes.WinDLL) -> ctypes.WinDLL:
         ("OpWriteString", c_int, [op_handle, intptr_t, c_wchar_p, c_int, c_wchar_p]),
         ("OpFindData", c_wchar_p, [op_handle, intptr_t, c_wchar_p, c_wchar_p]),
         ("OpFindDataEx", c_wchar_p, [op_handle, intptr_t, c_wchar_p, c_wchar_p, c_int, c_int]),
+        # ---- 批次 E（2026-12-10）：内存类型化搜索 ----
+        ("OpFindInt", c_wchar_p, [op_handle, intptr_t, c_wchar_p, c_int, ctypes.c_longlong, c_int, c_int]),
+        ("OpFindFloat", c_wchar_p, [op_handle, intptr_t, c_wchar_p, c_double, c_int, c_int]),
+        ("OpFindDouble", c_wchar_p, [op_handle, intptr_t, c_wchar_p, c_double, c_int, c_int]),
+        ("OpFindString", c_wchar_p, [op_handle, intptr_t, c_wchar_p, c_wchar_p, c_int, c_int, c_int]),
         ("OpGetModuleBaseAddr", c_wchar_p, [op_handle, intptr_t, c_wchar_p]),
         ("OpFindColorBlockExS", c_wchar_p, [op_handle, c_int, c_int, c_int, c_int, c_wchar_p, c_double, c_int, c_int, c_int, c_int]),
         ("OpFindLineExS", c_wchar_p, [op_handle, c_int, c_int, c_int, c_int, c_wchar_p, c_double, c_int, c_int_p]),
@@ -541,6 +546,12 @@ def _bind(dll: ctypes.WinDLL) -> ctypes.WinDLL:
         ("OpSetMemHandleCacheEnabled", c_int, [op_handle, c_int]),
         ("OpGetMemHandleCacheHits", c_int, [op_handle]),
         ("OpGetMemHandleCacheMisses", c_int, [op_handle]),
+        # ---- 批次 E（2026-12-10）：进程管理侧 ----
+        ("OpVirtualQueryEx", c_wchar_p, [op_handle, intptr_t, c_wchar_p]),
+        ("OpFreeProcessMemory", c_int, [op_handle, intptr_t, c_wchar_p, ctypes.c_long, c_int]),
+        ("OpGetRemoteApiAddress", c_wchar_p, [op_handle, intptr_t, c_wchar_p, c_wchar_p]),
+        ("OpGetCommandLine", c_wchar_p, [op_handle, intptr_t]),
+        ("OpOpenProcess", c_int, [op_handle, intptr_t, c_int_p]),
         # ---- 文件模块 ----
         ("OpFileExists", c_int, [op_handle, c_wchar_p]),
         ("OpCreateFolder", c_int, [op_handle, c_wchar_p]),

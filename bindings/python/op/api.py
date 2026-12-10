@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import locale
 import warnings
 from enum import Enum
@@ -178,6 +179,11 @@ class Op:
     @staticmethod
     def _enum_text(value: str | Enum) -> str:
         return str(value.value) if isinstance(value, Enum) else str(value)
+
+    @staticmethod
+    def _split_addrs(value: str) -> list[str]:
+        """把 "addr|addr|..." 拆成地址列表（大写十六进制串，原样保留；空串返回空列表）。"""
+        return [item for item in (value or "").split("|") if item]
 
     def _call_checked_point(self, name: str, *args: Any) -> tuple[int, int]:
         x = ctypes.c_int()
@@ -3013,6 +3019,57 @@ class Op:
         """特征码搜索；step<=0 视为 1，count<=0 用默认上限 1024。"""
         return self._call_string("OpFindDataEx", int(hwnd), addr_range, str(string), int(step), int(count))
 
+    def find_int(
+        self,
+        addr_range: str,
+        value: int,
+        int_type: IntType | int = IntType.I32,
+        step: int = 1,
+        count: int = 0,
+        hwnd: int = 0,
+    ) -> list[str]:
+        """整数搜索：把 value 按 int_type 序列化成小端特征码后走 find_data_ex 同一扫描器。
+
+        int_type 口径同 read_int（0=i32 1=i16 2=i8 3=i64 4=u32 5=u16 6=u8），越界直接返回空列表。
+        负数按二进制补码截断（value=-1 搜的是 "FFFFFFFF"）。返回命中地址列表（大写十六进制，
+        未命中为空列表）；step<=0 视为 1，count<=0 用默认上限 1024，hwnd=0 表示本进程。
+        """
+        raw = self._call_string(
+            "OpFindInt", int(hwnd), addr_range, int(int_type), int(value), int(step), int(count)
+        )
+        return self._split_addrs(raw)
+
+    def find_float(self, addr_range: str, value: float, step: int = 1, count: int = 0, hwnd: int = 0) -> list[str]:
+        """float 搜索（按 IEEE-754 位模式）；C API 只收 double，内部强转 float 后取位模式，
+        因此只有"恰好等于某个 float 的 double"才命中。返回命中地址列表，语义同 find_int。"""
+        raw = self._call_string("OpFindFloat", int(hwnd), addr_range, float(value), int(step), int(count))
+        return self._split_addrs(raw)
+
+    def find_double(self, addr_range: str, value: float, step: int = 1, count: int = 0, hwnd: int = 0) -> list[str]:
+        """double 搜索（按 IEEE-754 位模式）。返回命中地址列表，语义同 find_int。"""
+        raw = self._call_string("OpFindDouble", int(hwnd), addr_range, float(value), int(step), int(count))
+        return self._split_addrs(raw)
+
+    def find_string(
+        self,
+        addr_range: str,
+        value: str,
+        string_type: StringType | int = StringType.ANSI,
+        step: int = 1,
+        count: int = 0,
+        hwnd: int = 0,
+    ) -> list[str]:
+        """字符串搜索：string_type 0=ANSI/GBK（本机代码页） 1=UTF-16LE 2=UTF-8，特征码含结尾 0。
+
+        value 为空串时直接返回空列表（空特征码会匹配一切）。受搜素器 256 字节特征码上限约束：
+        UTF-16 最多 127 字符，UTF-8/ANSI 最多 255 字节，超长请缩短或改用 find_data_ex。
+        返回命中地址列表，语义同 find_int。
+        """
+        raw = self._call_string(
+            "OpFindString", int(hwnd), addr_range, str(value), int(string_type), int(step), int(count)
+        )
+        return self._split_addrs(raw)
+
     def get_module_base_addr(self, module: str, hwnd: int = 0) -> str:
         """取目标进程模块基址（大写十六进制串）；失败返回空串。"""
         return self._call_string("OpGetModuleBaseAddr", int(hwnd), str(module))
@@ -3055,6 +3112,55 @@ class Op:
     def get_mem_handle_cache_misses(self) -> int:
         """远程句柄缓存未命中计数。"""
         return self._call_int("OpGetMemHandleCacheMisses")
+
+    def virtual_query_ex(self, address: str, hwnd: int = 0) -> dict:
+        """查询地址所在虚拟内存区域（对应 Win32 VirtualQueryEx），返回解析后的 dict：
+        {"ok":1,"base":"HEX","size":n,"state":n,"protect":n,"type":n}；失败 {"ok":0}。
+        address 支持 <module.dll> / [addr+offset] 表达式（与其它内存接口同口径）；hwnd=0 为本进程。"""
+        raw = self._call_string("OpVirtualQueryEx", int(hwnd), str(address))
+        try:
+            data = json.loads(raw) if raw else {}
+        except ValueError:
+            return {"ok": 0}
+        return data if isinstance(data, dict) else {"ok": 0}
+
+    def free_process_memory(
+        self, address: str, size: int = 0, free_type: int = 0, hwnd: int = 0
+    ) -> bool:
+        """释放内存（对应 VirtualFreeEx）：成功 True，失败 False。
+
+        free_type 传 0 走 MEM_RELEASE 口径且 size 强制为 0（MEM_RELEASE 要求 dwSize==0）；
+        要 MEM_DECOMMIT 请显式传 0x4000。hwnd=0 作用在本进程 —— 传错地址会真解映射，
+        请只对自己分配过的内存调用。
+        """
+        return self._call_ok("OpFreeProcessMemory", int(hwnd), str(address), int(size), int(free_type))
+
+    def get_remote_api_address(self, module: str, api: str, hwnd: int = 0) -> str:
+        """目标进程某模块导出函数地址（大写十六进制串）。
+
+        module 形如 "kernel32.dll"/"user32"，api 是 PE 导出表裸名（"GetProcAddress"，不带 @序号）。
+        hwnd=0 为本进程；取不到（模块未加载/无此导出/目标进程不可读）返回空串。
+        """
+        return self._call_string("OpGetRemoteApiAddress", int(hwnd), str(module), str(api))
+
+    def get_command_line(self, hwnd: int = 0) -> str:
+        """目标进程命令行（含 exe 路径与参数）；hwnd=0 返回本进程命令行。
+
+        远程走 NtQueryInformationProcess(ProcessCommandLineInformation)，失败退到 PEB 手动解析，
+        两条都失败返回空串 —— 空串不能当作"该进程没有命令行"这个确定结论。
+        """
+        return self._call_string("OpGetCommandLine", int(hwnd))
+
+    def open_process(self, hwnd: int = 0) -> tuple[bool, int]:
+        """测试能否以 PROCESS_VM_READ|WRITE|OPERATION 打开目标进程，返回 (能否打开, pid)。
+
+        与 dx 的 OpenProcess 语义不同：本接口不返回也不保留任何进程句柄（拿不到、也不会被缓存），
+        只回答"能不能打开"；失败时 pid 为 0。hwnd=0 即本进程（恒 (True, 自身 pid)）。
+        """
+        self._check_open()
+        pid = ctypes.c_int(0)
+        ok = self._dll.OpOpenProcess(self._handle, int(hwnd), ctypes.byref(pid))
+        return bool(self._ok(ok, "OpOpenProcess")), int(pid.value)
 
     def find_color_block_ex_s(
         self, x1: int, y1: int, x2: int, y2: int, color: str, sim: float, count: int, height: int, width: int,
