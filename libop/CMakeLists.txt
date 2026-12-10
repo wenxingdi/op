@@ -123,6 +123,9 @@ endif()
 
 set(OP_INPUT_SOURCES
   "input/mouse/WinMouse.cpp"
+  # 模拟方式/指针精确的进程级状态（批 B 2026-12-10）。WinMouse.cpp 被 tests 目标直接编入，
+  # 状态若住在 op/OpInput.cpp 里就会 LNK2019 —— 拆成独立单元后库与测试共用同一份实现。
+  "input/sim_mode_state.cpp"
   "input/mouse/DxMouse.cpp"
   "input/mouse/CursorShape.cpp"
   "input/keyboard/KeyboardBackend.cpp"

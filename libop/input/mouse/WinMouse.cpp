@@ -5,6 +5,7 @@
 #include "../InputEventBus.h"
 #include "../../base/AutomationModes.h"
 #include "../../base/Utils.h"
+#include "../../op/OpResult.h"
 #include <algorithm>
 #include <climits>
 #include <cmath>
@@ -345,6 +346,16 @@ long WinMouse::MoveR(int rx, int ry) {
 long WinMouse::MoveTo(int x, int y) {
     long ret = 0;
     POINT client_pt{x, y};
+    // SetSimMode(1)：消息级模拟。目标窗口收到 WM_MOUSEMOVE 但不移动真实光标，
+    // 也不经过 SendInput 的钩子链（后台自动化常用）。未绑定窗口时无消息可发，
+    // 回落到硬件级路径，避免"开关打开了却什么都不做"。
+    if (_mode == INPUT_TYPE::IN_NORMAL && _hwnd && op::internal::sim_message_mode()) {
+        ret = message::SendTimeout(_hwnd, WM_MOUSEMOVE, button_state(), MAKELPARAM(client_pt.x, client_pt.y));
+        _x = client_pt.x, _y = client_pt.y;
+        if (ret)
+            trace_move(_x, _y);
+        return ret;
+    }
     switch (_mode) {
     case INPUT_TYPE::IN_NORMAL: {
         POINT pt = client_pt;
@@ -450,6 +461,27 @@ long WinMouse::send_input_mouse(DWORD flags, DWORD mouse_data, bool sync_cursor)
 }
 
 long WinMouse::send_input_click(DWORD down_flags, DWORD up_flags, DWORD mouse_data, long delay) {
+    // SetSimMode(1)：消息级点击。按 down_flags 反查窗口消息，直接投递到绑定窗口。
+    if (_hwnd && op::internal::sim_message_mode()) {
+        UINT down_msg = 0, up_msg = 0, up_state = 0;
+        if (down_flags == MOUSEEVENTF_LEFTDOWN) {
+            down_msg = WM_LBUTTONDOWN, up_msg = WM_LBUTTONUP, up_state = MK_LBUTTON;
+        } else if (down_flags == MOUSEEVENTF_RIGHTDOWN) {
+            down_msg = WM_RBUTTONDOWN, up_msg = WM_RBUTTONUP, up_state = MK_RBUTTON;
+        } else if (down_flags == MOUSEEVENTF_MIDDLEDOWN) {
+            down_msg = WM_MBUTTONDOWN, up_msg = WM_MBUTTONUP, up_state = MK_MBUTTON;
+        }
+        if (!down_msg)
+            return 0; // XButton 不走消息级（大漠同样不支持）
+        const POINT pt = current_client_point();
+        const WPARAM btn = (down_msg == WM_LBUTTONDOWN)  ? MK_LBUTTON
+                           : (down_msg == WM_RBUTTONDOWN) ? MK_RBUTTON
+                                                          : MK_MBUTTON;
+        const long r1 = message::SendTimeout(_hwnd, down_msg, button_state_with(btn, true), MAKELPARAM(pt.x, pt.y));
+        DelayJitter(delay);
+        const long r2 = message::SendTimeout(_hwnd, up_msg, button_state() & ~up_state, MAKELPARAM(pt.x, pt.y));
+        return r1 && r2 ? 1 : 0;
+    }
     if (!sync_system_cursor())
         return 0;
 
@@ -535,6 +567,17 @@ long WinMouse::xbutton_double_click(long (WinMouse::*click)(), WORD xbutton_id, 
 }
 
 long WinMouse::send_wheel(DWORD input_flag, UINT window_message, int delta) {
+    // SetSimMode(1)：消息级滚轮（WM_MOUSEWHEEL/WM_MOUSEHWHEEL 投递到绑定窗口）。
+    if (_mode == INPUT_TYPE::IN_NORMAL && _hwnd && op::internal::sim_message_mode()) {
+        POINT pt = current_client_point();
+        ::ClientToScreen(_hwnd, &pt);
+        const long ret = message::SendTimeout(_hwnd, window_message,
+                                              MAKEWPARAM(static_cast<WORD>(button_state()), static_cast<WORD>(delta)),
+                                              MAKELPARAM(pt.x, pt.y));
+        if (ret)
+            trace_wheel(input_flag, delta);
+        return ret;
+    }
     switch (_mode) {
     case INPUT_TYPE::IN_NORMAL: {
         const long ret = send_input_mouse(input_flag, static_cast<DWORD>(delta));
@@ -713,6 +756,9 @@ long WinMouse::LeftDoubleClick() {
 
 long WinMouse::LeftDown() {
     long ret = 0;
+    // SetSimMode(1)：消息级按下（不移动真实光标）。
+    if (_mode == INPUT_TYPE::IN_NORMAL && _hwnd && op::internal::sim_message_mode())
+        return send_windows_button(WM_LBUTTONDOWN, MK_LBUTTON, true);
     switch (_mode) {
     case INPUT_TYPE::IN_NORMAL: {
         ret = send_input_mouse(MOUSEEVENTF_LEFTDOWN);
@@ -731,6 +777,9 @@ long WinMouse::LeftDown() {
 
 long WinMouse::LeftUp() {
     long ret = 0;
+    // SetSimMode(1)：消息级弹起（与 LeftDown 的消息级分支配对）。
+    if (_mode == INPUT_TYPE::IN_NORMAL && _hwnd && op::internal::sim_message_mode())
+        return send_windows_button(WM_LBUTTONUP, MK_LBUTTON, false);
     switch (_mode) {
     case INPUT_TYPE::IN_NORMAL: {
         ret = send_input_mouse(MOUSEEVENTF_LEFTUP);

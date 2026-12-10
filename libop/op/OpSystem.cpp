@@ -358,12 +358,10 @@ void op::Op::GetDir(int type, std::wstring &ret) {
 
 void op::Op::GetLocale(std::wstring &ret) {
     ret.clear();
-    wchar_t buf[LOCALE_NAME_MAX_LENGTH] = {};
-    // 用 GetUserDefaultLocaleName 拿的是 BCP-47 名（如 zh-CN），跟 dx 的 GetLocale 口径不一致；
-    // dx 返回的是"语言标识数字串"（如 2052）。这里两者都给，用 | 分隔更直观：
-    // 但为了迁移直接可用，按 dx 的口径返回数字（MAKELCID 的低 16 位）。
-    const LANGID lang = ::GetUserDefaultUILanguage();
-    swprintf_s(buf, L"%u", static_cast<unsigned>(lang));
+    // SetLocale changes the calling thread's locale; report that same locale for read-after-write consistency.
+    const LCID lcid = ::GetThreadLocale();
+    wchar_t buf[16] = {};
+    swprintf_s(buf, L"%u", static_cast<unsigned>(LANGIDFROMLCID(lcid)));
     ret = buf;
 }
 
@@ -406,75 +404,113 @@ void op::Op::GetNetTime(std::wstring &ret) {
     GetNetTimeByTimeServer(L"time.windows.com", ret);
 }
 
+// NTP wire helpers kept local so the public API can be tested against a loopback server.
+static uint32_t read_be32(const unsigned char *p) {
+    return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
+           (static_cast<uint32_t>(p[2]) << 8) | static_cast<uint32_t>(p[3]);
+}
+
+static void write_be32(unsigned char *p, uint32_t value) {
+    p[0] = static_cast<unsigned char>(value >> 24);
+    p[1] = static_cast<unsigned char>(value >> 16);
+    p[2] = static_cast<unsigned char>(value >> 8);
+    p[3] = static_cast<unsigned char>(value);
+}
+
 void op::Op::GetNetTimeByTimeServer(const wchar_t *server, std::wstring &ret) {
     ret.clear();
-    // 真去问 NTP 服务器（UDP 123，SNTP 客户端模式）。这比 WinHTTP 拉时间页可靠得多。
     if (!server || !*server)
         return;
+
+    std::wstring endpoint(server);
+    std::wstring host = endpoint;
+    std::wstring service = L"123";
+    const auto colon = endpoint.rfind(L':');
+    if (colon != std::wstring::npos && endpoint.find(L':') == colon) {
+        host = endpoint.substr(0, colon);
+        service = endpoint.substr(colon + 1);
+        if (host.empty() || service.empty() || service.find_first_not_of(L"0123456789") != std::wstring::npos)
+            return;
+        const unsigned long port = wcstoul(service.c_str(), nullptr, 10);
+        if (port == 0 || port > 65535)
+            return;
+    }
+
     WSADATA wsa = {};
     if (::WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
         return;
 
-    // getaddrinfo 的 A 版只收窄字符串（宽字符走 GetAddrInfoW 才行），这里转一次。
-    const std::string host = _ws2string(server);
-    addrinfo hints = {};
+    ADDRINFOW hints = {};
     hints.ai_family = AF_INET;
     hints.ai_socktype = SOCK_DGRAM;
-    addrinfo *result = nullptr;
-    bool done = false;
-    if (!host.empty() && ::getaddrinfo(host.c_str(), "123", &hints, &result) == 0 && result) {
-        const SOCKET sock = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-        if (sock != INVALID_SOCKET) {
-            DWORD timeout = 2000;
-            ::setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&timeout), sizeof(timeout));
-            // SNTP 客户端请求：首字节 0x1B（LI=0,VN=3,Mode=3），其余 47 字节为 0
-            unsigned char packet[48] = {};
-            packet[0] = 0x1B;
-            if (::sendto(sock, reinterpret_cast<const char *>(packet), sizeof(packet), 0, result->ai_addr,
-                         static_cast<int>(result->ai_addrlen)) != SOCKET_ERROR) {
-                unsigned char reply[48] = {};
-                if (::recv(sock, reinterpret_cast<char *>(reply), sizeof(reply), 0) == sizeof(reply)) {
-                    // 传输时间戳在第 40..47 字节（NTP 纪元 1900-01-01 UTC，64 位定点）
-                    const unsigned long long secs = (static_cast<unsigned long long>(reply[40]) << 24) |
-                                                    (static_cast<unsigned long long>(reply[41]) << 16) |
-                                                    (static_cast<unsigned long long>(reply[42]) << 8) |
-                                                    static_cast<unsigned long long>(reply[43]);
-                    const unsigned long long frac = (static_cast<unsigned long long>(reply[44]) << 24) |
-                                                    (static_cast<unsigned long long>(reply[45]) << 16) |
-                                                    (static_cast<unsigned long long>(reply[46]) << 8) |
-                                                    static_cast<unsigned long long>(reply[47]);
-                    // NTP 纪元 → Unix 纪元差 2208988800 秒；FILETIME 则从 1601-01-01 起算，
-                    // 所以还必须补上 Unix(1970) → FILETIME(1601) 的 11644473600 秒偏移。
-                    if (secs > 2208988800ULL) {
-                        const unsigned long long unix_secs = secs - 2208988800ULL;
-                        constexpr unsigned long long kUnixToFileTimeSeconds = 11644473600ULL;
-                        const ULONGLONG ticks =
-                            ((unix_secs + kUnixToFileTimeSeconds) * 10000000ULL) +
-                            ((frac * 10000000ULL) >> 32);
-                        FILETIME ft = {};
-                        ft.dwLowDateTime = static_cast<DWORD>(ticks & 0xFFFFFFFF);
-                        ft.dwHighDateTime = static_cast<DWORD>((ticks >> 32) & 0xFFFFFFFF);
-                        // 转成"本地时间"展示（与 GetNetTime 一致）
-                        SYSTEMTIME utc = {};
-                        if (::FileTimeToSystemTime(&ft, &utc)) {
-                            SYSTEMTIME local = {};
-                            if (::SystemTimeToTzSpecificLocalTime(nullptr, &utc, &local)) {
-                                wchar_t buf[64];
+    ADDRINFOW *result = nullptr;
+    if (::GetAddrInfoW(host.c_str(), service.c_str(), &hints, &result) != 0 || !result) {
+        ::WSACleanup();
+        return;
+    }
+
+    // A host resolves to several addresses; servers in a pool (e.g. pool.ntp.org) routinely
+    // leave one address unreachable or filtering. Walk the whole list and keep the first
+    // well-formed reply instead of giving up on the first candidate.
+    unsigned char request[48] = {};
+    request[0] = 0x23; // LI=0, VN=4, Mode=3
+    for (ADDRINFOW *candidate = result; candidate && ret.empty(); candidate = candidate->ai_next) {
+        const SOCKET sock = ::socket(candidate->ai_family, candidate->ai_socktype, candidate->ai_protocol);
+        if (sock == INVALID_SOCKET)
+            continue;
+        DWORD timeout = 2000;
+        ::setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&timeout), sizeof(timeout));
+        ::setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char *>(&timeout), sizeof(timeout));
+        // Connected UDP restricts replies to the resolved peer. A per-request nonce in transmit timestamp
+        // is echoed by servers as originate timestamp, preventing stale/spoofed packets from being accepted.
+        if (::connect(sock, candidate->ai_addr, static_cast<int>(candidate->ai_addrlen)) == 0) {
+            std::memset(request, 0, sizeof(request));
+            request[0] = 0x23; // LI=0, VN=4, Mode=3
+            LARGE_INTEGER nonce = {};
+            ::QueryPerformanceCounter(&nonce);
+            write_be32(request + 40, static_cast<uint32_t>(nonce.QuadPart >> 32));
+            write_be32(request + 44, static_cast<uint32_t>(nonce.QuadPart));
+            if (::send(sock, reinterpret_cast<const char *>(request), sizeof(request), 0) == sizeof(request)) {
+                unsigned char reply[512] = {};
+                const int received = ::recv(sock, reinterpret_cast<char *>(reply), sizeof(reply), 0);
+                if (received >= 48) {
+                    const unsigned version = (reply[0] >> 3) & 0x7;
+                    const unsigned mode = reply[0] & 0x7;
+                    const unsigned leap = reply[0] >> 6;
+                    const unsigned stratum = reply[1];
+                    const bool valid = (version == 3 || version == 4) && (mode == 4 || mode == 5) &&
+                                       leap != 3 && stratum >= 1 && stratum <= 15 &&
+                                       std::memcmp(reply + 24, request + 40, 8) == 0 &&
+                                       read_be32(reply + 40) != 0;
+                    if (valid) {
+                        const uint64_t ntp_secs = read_be32(reply + 40);
+                        const uint64_t frac = read_be32(reply + 44);
+                        constexpr uint64_t kNtpToUnixSeconds = 2208988800ULL;
+                        constexpr uint64_t kUnixToFileTimeSeconds = 11644473600ULL;
+                        if (ntp_secs > kNtpToUnixSeconds) {
+                            const uint64_t unix_secs = ntp_secs - kNtpToUnixSeconds;
+                            const ULONGLONG ticks = ((unix_secs + kUnixToFileTimeSeconds) * 10000000ULL) +
+                                                    ((frac * 10000000ULL) >> 32);
+                            FILETIME ft = {};
+                            ft.dwLowDateTime = static_cast<DWORD>(ticks & 0xFFFFFFFF);
+                            ft.dwHighDateTime = static_cast<DWORD>(ticks >> 32);
+                            SYSTEMTIME utc = {}, local = {};
+                            if (::FileTimeToSystemTime(&ft, &utc) &&
+                                ::SystemTimeToTzSpecificLocalTime(nullptr, &utc, &local)) {
+                                wchar_t buf[64] = {};
                                 swprintf_s(buf, L"%04u-%02u-%02u %02u:%02u:%02u", local.wYear, local.wMonth,
                                            local.wDay, local.wHour, local.wMinute, local.wSecond);
                                 ret = buf;
-                                done = true;
                             }
                         }
                     }
                 }
             }
-            ::closesocket(sock);
         }
-        ::freeaddrinfo(result);
+        ::closesocket(sock);
     }
+    ::FreeAddrInfoW(result);
     ::WSACleanup();
-    (void)done;
 }
 
 // ---- 显示 / 节能 ----
@@ -504,7 +540,7 @@ void op::Op::EnablePowerSave(long *ret) {
 }
 
 void op::Op::CheckFontSmooth(long *ret) {
-    internal::set_result(ret, 0L);
+    internal::set_result(ret, -1L);
     BOOL enabled = FALSE;
     if (::SystemParametersInfoW(SPI_GETFONTSMOOTHING, 0, &enabled, 0))
         internal::set_result(ret, enabled ? 1L : 0L);
@@ -518,7 +554,7 @@ void op::Op::SetFontSmooth(int enable, long *ret) {
 }
 
 void op::Op::CheckFontSmoothType(long *ret) {
-    internal::set_result(ret, 0L);
+    internal::set_result(ret, -1L);
     UINT type = 0;
     if (::SystemParametersInfoW(SPI_GETFONTSMOOTHINGTYPE, 0, &type, 0))
         internal::set_result(ret, static_cast<long>(type));
@@ -530,12 +566,21 @@ void op::Op::IsSurrpotVt(long *ret) {
     internal::set_result(ret, 0L);
     int regs[4] = {0, 0, 0, 0};
     __cpuid(regs, 1);
-    // ECX bit 5 = VMX（Intel VT-x），bit 31 = hypervisor present
-    internal::set_result(ret, (regs[2] & (1 << 5)) ? 1L : 0L);
+    bool supported = (regs[2] & (1 << 5)) != 0; // Intel VT-x
+    __cpuid(regs, 0x80000000);
+    if (static_cast<unsigned>(regs[0]) >= 0x80000001u) {
+        __cpuid(regs, 0x80000001);
+        supported = supported || ((regs[2] & (1 << 2)) != 0); // AMD-V / SVM
+    }
+    internal::set_result(ret, supported ? 1L : 0L);
 }
 
 void op::Op::SetUAC(int enable, long *ret) {
     internal::set_result(ret, 0L);
+    if (enable != 0 && enable != 1) {
+        setlog("op: SetUAC rejected invalid enable=%d", enable);
+        return;
+    }
     setlog("op: SetUAC called with enable=%d (HIGH RISK: changes system security policy)", enable);
     HKEY key = nullptr;
     if (::RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", 0,
@@ -552,6 +597,10 @@ void op::Op::SetUAC(int enable, long *ret) {
 
 void op::Op::ExitOs(int type, long *ret) {
     internal::set_result(ret, 0L);
+    if (type < 0 || type > 4) {
+        setlog("op: ExitOs rejected invalid type=%d", type);
+        return;
+    }
     setlog("op: ExitOs called with type=%d (HIGH RISK: will shut down / reboot / log off)", type);
     // 0=注销 1=关机 2=重启 3=休眠 4=睡眠
     // 休眠/睡眠没有对应的 EWX_* 常量，走 powrprof 的 SetSuspendState。
@@ -571,7 +620,7 @@ void op::Op::ExitOs(int type, long *ret) {
             ::CloseHandle(token);
         }
         using SetSuspendStateFn = BOOLEAN(WINAPI *)(BOOLEAN, BOOLEAN, BOOLEAN);
-        if (HMODULE powr = ::LoadLibraryW(L"powrprof.dll")) {
+        if (HMODULE powr = ::LoadLibraryExW(L"powrprof.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {
             auto fn = reinterpret_cast<SetSuspendStateFn>(::GetProcAddress(powr, "SetSuspendState"));
             if (fn && fn(type == 3 ? TRUE : FALSE, FALSE, FALSE))
                 internal::set_result(ret, 1L);

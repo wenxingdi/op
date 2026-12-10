@@ -228,6 +228,26 @@ class OP_API Op {
     // 根据指定的进程Id，来查找可见窗口
     void FindWindowByProcessId(_In_ long process_id, _In_ const wchar_t *class_name, _In_ const wchar_t *title,
                                _Out_ LONG_PTR *ret);
+    // 获取指定窗口所在的线程ID
+    void GetWindowThreadId(_In_ LONG_PTR hwnd, _Out_ long *ret);
+    // 根据指定进程Id,枚举系统中符合条件的窗口（filter 语义同 EnumWindow）
+    void EnumWindowByProcessId(_In_ long process_id, _In_ const wchar_t *title, _In_ const wchar_t *class_name,
+                               _In_ long filter, _Out_ std::wstring &ret);
+    // 按「类名 + 标题 + 进程 + 层级」四维条件枚举窗口（2026-12-10）。
+    //   spec       : "class=xxx" "title=~yyy"（~ 前缀=模糊包含）"process=notepad.exe" "pid=1234"
+    //                "parent=0x1234" "level=N"（**深度**，0=顶层窗口；带 parent 时按相对
+    //                parent 的深度算，0=parent 的直接子窗口；不给 level 表示不限深度）
+    //                "visible=0/1" "enable=0/1" "regex=1"；
+    //                多个条件用 '|' 或 '&' 分隔（均为「与」关系）。
+    //                注意：'|' 同时是 parent 值的分隔符（"parent=0x1234|1234" 表示二者取其一），
+    //                所以 parent 后面请紧跟 '&' 或放在 spec 末尾。
+    //                未识别的键**被忽略**（不能让一个拼错的键把其他已知条件一起废掉）；
+    //                一个已知条件都没有的 spec 直接判非法。
+    //   find_type  : 0=返回逗号分隔的 hwnd 列表 1=只返回第一个 hwnd（找不到为空）
+    //   sort       : 0=Z 序（枚举顺序） 1=按最小化/可见优先（无则同 Z 序）
+    void EnumWindowSuper(_In_ const wchar_t *spec, _In_ long find_type, _In_ long sort, _Out_ std::wstring &ret);
+    // 单个窗口是否满足 EnumWindowSuper 的 spec 条件：1=满足 0=不满足/非法
+    void FindWindowSuper(_In_ const wchar_t *spec, _In_ LONG_PTR hwnd, _Out_ long *ret);
     // 查找符合类名或者标题名的顶层可见窗口,如果指定了parent,则在parent的第一层子窗口中查找
     void FindWindowEx(_In_ LONG_PTR parent, _In_ const wchar_t *class_name, _In_ const wchar_t *title,
                       _Out_ LONG_PTR *ret);
@@ -626,6 +646,18 @@ class OP_API Op {
     void WheelUp(_Out_ long *ret);
     // 设置鼠标单击或者双击时,鼠标按下和弹起的时间间隔
     void SetMouseDelay(_In_ const wchar_t *type, _In_ long delay, _Out_ long *ret);
+    // 获取鼠标移动速度（1~20，系统控制面板指针速度；读不到返回 0）
+    void GetMouseSpeed(_Out_ long *ret);
+    // 模拟方式：0=硬件级（真实 SendInput，会产生完整鼠标轨迹与系统加速）
+    //           1=消息级（PostMessage WM_MOUSEMOVE，目标窗口收消息但不移动真实光标）
+    // 返回 1=成功 0=非法参数；未绑定窗口时消息级退化为硬件级。
+    void SetSimMode(_In_ long mode, _Out_ long *ret);
+    // 鼠标精确模式：1=关闭系统指针加速/速度曲线，按 1:1 像素移动（推荐脚本使用）
+    //               0=恢复系统设置。
+    // 注意：鼠标加速是**系统级**设置，运行时机器的真实鼠标手感也会改变；
+    // 关闭时保存原始参数，恢复时优先还原保存值，没有保存值则用系统默认
+    // （Threshold1/2=6/10, Speed=1, Acceleration=0）。
+    void EnableMouseAccuracy(_In_ long enable, _Out_ long *ret);
     // 获取指定的按键状态.(前台信息,不是后台)
     void GetKeyState(_In_ long vk_code, _Out_ long *ret);
     // 按住指定的虚拟键码
@@ -1511,11 +1543,11 @@ class OP_API Op {
     void GetOsType(_Out_ long *ret);
     // 系统 build 号（如 18363）。
     void GetOsBuildNumber(_Out_ long *ret);
-    // CPU 使用率（整机 0~100，两次 GetSystemTimes 采样间隔 200ms）。
+    // CPU 使用率（整机 0~100；首次调用会采样约 200ms，后续按两次调用间隔计算）。
     void GetCpuUsage(_Out_ double *usage, _Out_ long *ret);
     // 物理内存：总量/可用量（MB）+ 使用率（0~100）。失败 ret=0。
     void GetMemoryUsage(_Out_ long *total_mb, _Out_ long *avail_mb, _Out_ long *used_percent, _Out_ long *ret);
-    // CPU 型号编号。
+    // CPU 架构编号：0=未知 1=x86 2=x64 3=ARM/ARM64。
     void GetCpuType(_Out_ long *ret);
     // CPU 品牌字符串（如 "Intel(R) Core(TM) i7-9750H CPU @ 2.60GHz"）。
     void GetCpuBrand(_Out_ std::wstring &retstr);
@@ -1531,7 +1563,7 @@ class OP_API Op {
     void GetLocale(_Out_ std::wstring &retstr);
     // 设置进程区域/线程 UI 语言（接受 "2052" 或 "zh-CN"）。ret=1 成功。
     void SetLocale(_In_ const wchar_t *locale, _Out_ long *ret);
-    // 网络时间（YYYY-MM-DD HH:MM:SS）。默认 time.windows.com。
+    // 网络时间（YYYY-MM-DD HH:MM:SS，本地时区）。默认 time.windows.com:123；可传 host:port 用于内网 NTP。
     void GetNetTime(_Out_ std::wstring &retstr);
     void GetNetTimeByTimeServer(_In_ const wchar_t *server, _Out_ std::wstring &retstr);
     // 阻止系统待机/休眠/关屏（仅当前线程有效，返回后不恢复）。ret=1 成功。
@@ -1548,18 +1580,18 @@ class OP_API Op {
     void SetFontSmooth(_In_ int enable, _Out_ long *ret);
     // 字体平滑类型（1=标准 2=ClearType）。
     void CheckFontSmoothType(_Out_ long *ret);
-    // 当前系统是否支持 VT（虚拟终端序列）。ret=1 支持。
+    // 系统是否支持硬件虚拟化（Intel VT-x / AMD-V）；ret=1 支持。
     void IsSurrpotVt(_Out_ long *ret);
-    // 关闭 UAC 的注册表开关（需重启生效，需管理员）。ret=1 成功。
+    // 关闭 UAC 的注册表开关（需重启生效，需管理员）：enable=1 关闭，0 开启。
     void SetUAC(_In_ int enable, _Out_ long *ret);
     // 注销/关机/重启/休眠/睡眠：0=注销 1=关机 2=重启 3=休眠 4=睡眠。ret=1 已发起。
     // 高危：只有 type 合法时才真正执行，调用前请先确认（内部会 setlog 审计）。
     void ExitOs(_In_ int type, _Out_ long *ret);
     // 显示器数量。
     void GetDmCount(_Out_ long *ret);
-    // 设置宿主进程退出线程的标志位（OP 自身不消费，供调用方自行查询）。
+    // 设置宿主进程退出线程标志（仅存入实例，本库不消费）。
     void SetExitThread(_In_ int enable, _Out_ long *ret);
-    // 释放 OP 内部引用计数（幂等，不会真正卸载 DLL）。ret=1。
+    // C API 兼容占位：当前不维护实例引用计数，调用不影响实例生命周期。ret=1。
     void ReleaseRef(_Out_ long *ret);
     // 写入文本文件（UTF-8 带 BOM，覆盖写）。ret=1 成功。
     void WriteStringToFile(_In_ const wchar_t *file_name, _In_ const wchar_t *content, _Out_ long *ret);

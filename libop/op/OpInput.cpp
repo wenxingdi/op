@@ -1,4 +1,4 @@
-#include "OpContext.h"
+﻿#include "OpContext.h"
 #include "OpResult.h"
 
 #include "base/AutomationModes.h"
@@ -15,8 +15,10 @@
 #pragma comment(lib, "crypt32.lib")
 
 #include <algorithm>
+#include <atomic>
 #include <cwchar>
 #include <map>
+#include <mutex>
 #include <set>
 #include <string>
 #include <vector>
@@ -415,6 +417,50 @@ void op::Op::WheelDown(long *ret) {
 
 void op::Op::WheelUp(long *ret) {
     internal::set_result(ret, m_context->bkproc._mouse->WheelUp());
+}
+
+// ---- 模拟方式 / 鼠标精确 / 鼠标速度（批 B 2026-12-10） ----
+//
+// 开关与加速原值都住在 input/sim_mode_state.cpp（库与测试共用的唯一一份），
+// 这里只做句柄/日志/返回值这层外壳。
+
+void op::Op::SetSimMode(long mode, long *ret) {
+    internal::set_result(ret, 0L);
+    if (mode != 0 && mode != 1) {
+        setlog(L"SetSimMode: 非法 mode=%ld（0=硬件级 1=消息级）", mode);
+        return;
+    }
+    internal::set_sim_message_mode(mode == 1);
+    setlog(L"SetSimMode: %s", mode == 1 ? L"消息级（PostMessage，不移动真实光标）" : L"硬件级（SendInput）");
+    internal::set_result(ret, 1L);
+}
+
+void op::Op::GetMouseSpeed(long *ret) {
+    internal::set_result(ret, 0L);
+    int speed = 0;
+    if (::SystemParametersInfoW(SPI_GETMOUSESPEED, 0, &speed, 0) && speed >= 1 && speed <= 20)
+        internal::set_result(ret, speed);
+}
+
+void op::Op::EnableMouseAccuracy(long enable, long *ret) {
+    internal::set_result(ret, 0L);
+    if (enable != 0 && enable != 1) {
+        setlog(L"EnableMouseAccuracy: 非法 enable=%ld（0=恢复系统设置 1=关闭指针加速）", enable);
+        return;
+    }
+
+    const long ok = enable == 1 ? internal::disable_mouse_acceleration() : internal::restore_mouse_acceleration();
+    if (ok == 0) {
+        setlog(L"EnableMouseAccuracy: SPI_SETMOUSE/SPI_SETMOUSESPEED 失败（权限或组策略限制）");
+        return;
+    }
+    int t1 = 0, t2 = 0, speed = 0;
+    internal::mouse_acceleration_snapshot(&t1, &t2, &speed);
+    if (enable == 1)
+        setlog(L"EnableMouseAccuracy: 已关闭指针加速（保存阈值 %d/%d 速度 %d）", t1, t2, speed);
+    else
+        setlog(L"EnableMouseAccuracy: 已恢复系统指针设置（阈值 %d/%d 速度 %d）", t1, t2, speed);
+    internal::set_result(ret, 1L);
 }
 
 void op::Op::SetMouseDelay(const wchar_t *type, long delay, long *ret) {

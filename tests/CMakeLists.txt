@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.10)
+﻿cmake_minimum_required(VERSION 3.10)
 
 # 测试目标必须与 libop 用同一档 C++ 标准。
 # 起因：hook/SharedFrame.h 本轮由 HookCapture.cpp 抽成 header-only、并被测试直接 include，
@@ -191,6 +191,10 @@ set(OP_TEST_SOURCES
   "color_convert_test.cpp"
   # 系统信息族（批次 C 2026-12-10）
   "system_api_test.cpp"
+  # 批 B（2026-12-10）：窗口枚举补齐（按 pid / super spec / 深度 / 父窗口）+ 鼠标模拟方式、
+  # 指针精确、鼠标速度。窗口断言全部用自建窗口树；指针加速用例强制成对还原系统设置。
+  "window_input_batchb_test.cpp"
+  "system_net_time_real_test.cpp"
   "crypto_draw_test.cpp"
   "draw_batch_test.cpp"
   # UIA 元素层（批 H 2026-11-23）
@@ -289,6 +293,11 @@ set(OP_TEST_SOURCES
   # WinMouse/WinKeyboard 直接级单测（D2 空句柄防护等）；op_com 是 SHARED 只导出
   # op.def 符号，内部 C++ 类链不进去，与 CursorShape 同一做法直接编入本目标。
   "../libop/input/mouse/WinMouse.cpp"
+  # WinMouse.cpp 的消息级模拟分支要问 op::internal::sim_message_mode()（批 B 2026-12-10）。
+  # 该定义住在 libop/op/OpInput.cpp，而 OpInput.cpp 依赖整个 Op 运行时、编不进本目标，
+  # 于是把它拆到 sim_mode_state.cpp（只有原子开关 + 加速原值），
+  # 库与测试共用同一份实现，避免 LNK2019。
+  "../libop/input/sim_mode_state.cpp"
   "../libop/input/keyboard/KeyboardBackend.cpp"
   "../libop/input/keyboard/WinKeyboard.cpp"
   # 时间轴层（批 E 2026-11-22）：WinMouse/KeyboardBackend 出口调 emit_input_event，

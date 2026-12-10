@@ -490,6 +490,28 @@ intptr_t OP_CALL OpFindWindowEx(op_handle handle, intptr_t parent, const wchar_t
     });
 }
 
+int OP_CALL OpGetWindowThreadId(op_handle handle, intptr_t hwnd) {
+    return call_ret(handle, [&](op::Op &op, long *ret) { op.GetWindowThreadId(static_cast<LONG_PTR>(hwnd), ret); });
+}
+
+const wchar_t *OP_CALL OpEnumWindowByProcessId(op_handle handle, int process_id, const wchar_t *title,
+                                               const wchar_t *class_name, int filter) {
+    return call_string(handle, [&](op::Op &op, std::wstring &s) {
+        op.EnumWindowByProcessId(static_cast<long>(process_id), title, class_name, static_cast<long>(filter), s);
+    });
+}
+
+const wchar_t *OP_CALL OpEnumWindowSuper(op_handle handle, const wchar_t *spec, int find_type, int sort) {
+    return call_string(handle, [&](op::Op &op, std::wstring &s) {
+        op.EnumWindowSuper(spec, static_cast<long>(find_type), static_cast<long>(sort), s);
+    });
+}
+
+int OP_CALL OpFindWindowSuper(op_handle handle, const wchar_t *spec, intptr_t hwnd) {
+    return call_ret(handle,
+                    [&](op::Op &op, long *ret) { op.FindWindowSuper(spec, static_cast<LONG_PTR>(hwnd), ret); });
+}
+
 int OP_CALL OpGetClientRect(op_handle handle, intptr_t hwnd, int *x1, int *y1, int *x2, int *y2) {
     return call_ret(handle, [&](op::Op &op, long *ret) {
         long lx1 = 0, ly1 = 0, lx2 = 0, ly2 = 0;
@@ -1216,6 +1238,18 @@ int OP_CALL OpHWheel(op_handle handle, int delta) {
 
 int OP_CALL OpSetMouseDelay(op_handle handle, const wchar_t *type, int delay) {
     return call_ret(handle, [&](op::Op &op, long *ret) { op.SetMouseDelay(safe_text(type), delay, ret); });
+}
+
+int OP_CALL OpSetSimMode(op_handle handle, int mode) {
+    return call_ret(handle, [&](op::Op &op, long *ret) { op.SetSimMode(mode, ret); });
+}
+
+int OP_CALL OpGetMouseSpeed(op_handle handle) {
+    return call_ret(handle, [&](op::Op &op, long *ret) { op.GetMouseSpeed(ret); });
+}
+
+int OP_CALL OpEnableMouseAccuracy(op_handle handle, int enable) {
+    return call_ret(handle, [&](op::Op &op, long *ret) { op.EnableMouseAccuracy(enable, ret); });
 }
 
 // Keyboard

@@ -145,6 +145,14 @@ def _bind(dll: ctypes.WinDLL) -> ctypes.WinDLL:
         ("OpFindNearestPos", c_wchar_p, [op_handle, c_wchar_p, c_int, c_int, c_int]),
         ("OpEnumWindow", c_wchar_p, [op_handle, intptr_t, c_wchar_p, c_wchar_p, c_int]),
         ("OpEnumWindowByProcess", c_wchar_p, [op_handle, c_wchar_p, c_wchar_p, c_wchar_p, c_int]),
+        # ---- 窗口枚举补齐（批 B 2026-12-10）----
+        # EnumWindowSuper 的 spec 语法：'|' 与 '&' 均为「与」分隔；class 精确 / title 精确、
+        # title=~ 为包含；level 0=顶层窗口，带 parent 时按相对 parent 的深度算（0=直接子窗口），
+        # 不给 level 表示不限深度。find_type 0=逗号分隔 hwnd 列表 1=只取第一个；sort 0=Z 序 1=可见优先。
+        ("OpGetWindowThreadId", c_int, [op_handle, intptr_t]),
+        ("OpEnumWindowByProcessId", c_wchar_p, [op_handle, c_int, c_wchar_p, c_wchar_p, c_int]),
+        ("OpEnumWindowSuper", c_wchar_p, [op_handle, c_wchar_p, c_int, c_int]),
+        ("OpFindWindowSuper", c_int, [op_handle, c_wchar_p, intptr_t]),
         ("OpEnumProcess", c_wchar_p, [op_handle, c_wchar_p]),
         ("OpClientToScreen", c_int, [op_handle, intptr_t, c_int_p, c_int_p]),
         ("OpFindWindow", intptr_t, [op_handle, c_wchar_p, c_wchar_p]),
@@ -251,6 +259,12 @@ def _bind(dll: ctypes.WinDLL) -> ctypes.WinDLL:
         ("OpWheelDown", c_int, [op_handle]),
         ("OpWheelUp", c_int, [op_handle]),
         ("OpSetMouseDelay", c_int, [op_handle, c_wchar_p, c_int]),
+        # ---- 鼠标模拟方式（批 B 2026-12-10）----
+        # SetSimMode 0=SendInput 硬件级（默认）1=PostMessage 消息级（不动真实光标）；
+        # GetMouseSpeed 读系统指针速度 1~20（读不到 0）；EnableMouseAccuracy 1=关系统指针加速。
+        ("OpSetSimMode", c_int, [op_handle, c_int]),
+        ("OpGetMouseSpeed", c_int, [op_handle]),
+        ("OpEnableMouseAccuracy", c_int, [op_handle, c_int]),
         ("OpGetKeyState", c_int, [op_handle, c_int]),
         ("OpKeyDown", c_int, [op_handle, c_int]),
         ("OpKeyDownChar", c_int, [op_handle, c_wchar_p]),
@@ -279,6 +293,10 @@ def _bind(dll: ctypes.WinDLL) -> ctypes.WinDLL:
         ("OpGetCursorSpot", c_wchar_p, [op_handle]),
         ("OpGetColorNum", c_int, [op_handle, c_int, c_int, c_int, c_int, c_wchar_p, c_double]),
         ("OpSetDisplayInput", c_int, [op_handle, c_wchar_p]),
+        # 测试钩子（无 handle 参数）：直接驱动 BindingSession::requestCapture 的 pic/mem 路径。
+        # out_pixel 是 unsigned char[4] 出参缓冲，用 POINTER(c_ubyte) 传（调用方给 create_string_buffer(4)）。
+        ("OpRequestCaptureForTest", c_int,
+         [ctypes.c_wchar_p, c_int, c_int, c_int, c_int, ctypes.POINTER(ctypes.c_ubyte)]),
         ("OpLoadPic", c_int, [op_handle, c_wchar_p]),
         ("OpFreePic", c_int, [op_handle, c_wchar_p]),
         ("OpLoadMemPic", c_int, [op_handle, c_wchar_p, c_void_p, c_int]),
@@ -419,6 +437,10 @@ def _bind(dll: ctypes.WinDLL) -> ctypes.WinDLL:
         ("OpRGB2HSV", c_int, [op_handle, c_int, c_int, c_int, c_double_p, c_double_p, c_double_p]),
         ("OpHex2HSV", c_int, [op_handle, c_wchar_p, c_double_p, c_double_p, c_double_p]),
         ("OpGetColorHex", c_wchar_p, [op_handle, c_int, c_int, c_int]),
+        # 红蓝互换（批 A 2026-12-10，迁移自 dx 的 RGB2BGR / BGR2RGB）：
+        # 两个方向变换相同（都是 R↔B），保留两个名字只为让迁移脚本逐行对应。
+        ("OpRGB2BGR", c_wchar_p, [op_handle, c_wchar_p]),
+        ("OpBGR2RGB", c_wchar_p, [op_handle, c_wchar_p]),
         ("OpSha256", c_wchar_p, [op_handle, c_wchar_p]),
         ("OpHmacSha256", c_wchar_p, [op_handle, c_wchar_p, c_wchar_p]),
         ("OpGenerateRandomBytes", c_wchar_p, [op_handle, c_int]),
@@ -464,6 +486,12 @@ def _bind(dll: ctypes.WinDLL) -> ctypes.WinDLL:
         ("OpInputSyncEnable", c_int, [op_handle, c_int, ctypes.POINTER(c_int)]),
         ("OpInputSyncLink", c_int, [op_handle, c_int, c_int, c_int, ctypes.POINTER(c_int)]),
         ("OpInputSyncStatus", c_wchar_p, [op_handle]),
+        # ---- 输入监听 / 事件总线标识 ----
+        # 回调是函数指针（op_input_monitor_callback），这里按 c_void_p 传：api.py 侧用
+        # WINFUNCTYPE 包好后直接传入即可（ctypes 接受函数指针赋给 c_void_p），NULL 取消监听。
+        ("OpSetInputMonitor", c_int, [op_handle, c_void_p, c_void_p, ctypes.POINTER(c_int)]),
+        # 诊断：返回输入事件总线单例的标识指针（两个模块应拿到相同值），只排障用。
+        ("OpInputBusIdentity", c_void_p, [op_handle]),
         ("OpInputRecord", c_wchar_p, [op_handle, c_int, c_wchar_p, ctypes.POINTER(c_int)]),
         ("OpInputRecordGetPath", c_wchar_p, [op_handle]),
         ("OpInputPlayback", c_wchar_p,
@@ -496,6 +524,16 @@ def _bind(dll: ctypes.WinDLL) -> ctypes.WinDLL:
         ("OpWriteStringToFile", c_int, [op_handle, c_wchar_p, c_wchar_p]),
         ("OpGetFileName", c_wchar_p, [op_handle, c_wchar_p, c_int]),
         ("OpToAbsolutePath", c_wchar_p, [op_handle, c_wchar_p]),
+        # ---- INI 读写（批 A 2026-12-10）----
+        # UTF-8 带 BOM 落盘；节名/键名大小写不敏感；写回保留注释与节顺序；
+        # 写入是原子替换（先写 .optmp 再 MoveFileEx）；Enum* 返回 "a|b|c"，EnumIniKey 的
+        # section 传空串 = 枚举全文所有键（去重保序）。
+        ("OpReadIni", c_wchar_p, [op_handle, c_wchar_p, c_wchar_p, c_wchar_p, c_wchar_p]),
+        ("OpWriteIni", c_int, [op_handle, c_wchar_p, c_wchar_p, c_wchar_p, c_wchar_p]),
+        ("OpDeleteIni", c_int, [op_handle, c_wchar_p, c_wchar_p, c_wchar_p]),
+        ("OpDeleteIniSection", c_int, [op_handle, c_wchar_p, c_wchar_p]),
+        ("OpEnumIniSection", c_wchar_p, [op_handle, c_wchar_p]),
+        ("OpEnumIniKey", c_wchar_p, [op_handle, c_wchar_p, c_wchar_p]),
         ("OpKeyPressHotkey", c_int, [op_handle, c_wchar_p]),
         ("OpGetWindowScale", c_wchar_p, [op_handle, intptr_t]),
         ("OpTerminateProcess", c_int, [op_handle, c_int]),
@@ -655,6 +693,41 @@ def _bind(dll: ctypes.WinDLL) -> ctypes.WinDLL:
         ("OpAudioSetSessionMute", c_int, [op_handle, c_int, c_int]),
         ("OpAudioSetSystemVolume", c_int, [op_handle, c_double]),
         ("OpAudioSetSystemMute", c_int, [op_handle, c_int]),
+        # ---- 系统信息（批 C 2026-12-10，对齐 dx 的"系统"分类）----
+        # 约定：返回 0=失败 / 非 0=成功，细节走 *ret 出参；数值类取值失败写 -1，
+        # 字符串类返回空串（真取不到时 *ret 也是 0，别用空串区分"取到空"）。
+        ("OpIs64Bit", c_int, [op_handle, c_int_p]),
+        ("OpGetOsType", c_int, [op_handle, c_int_p]),
+        ("OpGetOsBuildNumber", c_int, [op_handle, c_int_p]),
+        ("OpGetCpuUsage", c_double, [op_handle, c_int_p]),
+        ("OpGetMemoryUsage", c_int, [op_handle, c_int_p, c_int_p, c_int_p, c_int_p]),
+        ("OpGetCpuType", c_int, [op_handle, c_int_p]),
+        ("OpGetCpuBrand", c_wchar_p, [op_handle]),
+        ("OpGetCpuCount", c_int, [op_handle, c_int_p]),
+        ("OpGetDiskModel", c_wchar_p, [op_handle]),
+        ("OpGetDiskReversion", c_wchar_p, [op_handle]),
+        ("OpGetDiskSerial", c_wchar_p, [op_handle]),
+        ("OpGetDir", c_wchar_p, [op_handle, c_int]),
+        ("OpGetLocale", c_wchar_p, [op_handle]),
+        ("OpSetLocale", c_int, [op_handle, c_wchar_p, c_int_p]),
+        ("OpGetNetTime", c_wchar_p, [op_handle]),
+        ("OpGetNetTimeByTimeServer", c_wchar_p, [op_handle, c_wchar_p]),
+        # 电源/屏保只对**当前线程**生效（SetThreadExecutionState 语义）
+        ("OpDisablePowerSave", c_int, [op_handle, c_int_p]),
+        ("OpDisableScreenSave", c_int, [op_handle, c_int_p]),
+        ("OpDisableCloseDisplayAndSleep", c_int, [op_handle, c_int_p]),
+        ("OpEnablePowerSave", c_int, [op_handle, c_int_p]),
+        # 字体平滑：Check* 的 *ret 1=开/0=关/-1=失败，类型 1=标准 2=ClearType
+        ("OpCheckFontSmooth", c_int, [op_handle, c_int_p]),
+        ("OpSetFontSmooth", c_int, [op_handle, c_int, c_int_p]),
+        ("OpCheckFontSmoothType", c_int, [op_handle, c_int_p]),
+        ("OpIsSurrpotVt", c_int, [op_handle, c_int_p]),
+        # 高危（写注册表 / 真的关机），按要求带审计日志
+        ("OpSetUAC", c_int, [op_handle, c_int, c_int_p]),
+        ("OpExitOs", c_int, [op_handle, c_int, c_int_p]),
+        ("OpGetDmCount", c_int, [op_handle, c_int_p]),
+        ("OpSetExitThread", c_int, [op_handle, c_int, c_int_p]),
+        ("OpReleaseRef", c_int, [op_handle, c_int_p]),
     ]
 
     for name, restype, argtypes in signatures:

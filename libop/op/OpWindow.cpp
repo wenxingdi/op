@@ -12,8 +12,10 @@
 #include <vector>
 
 #include <algorithm>
+#include <functional>
 #include <imm.h>
 #include <mutex>
+#include <regex>
 #include <thread>
 
 #undef FindWindow
@@ -126,6 +128,21 @@ LONG_PTR hwnd_result(HWND hwnd) {
     return reinterpret_cast<LONG_PTR>(hwnd);
 }
 
+// 大小写不敏感的「包含」判断：大漠的标题/类名匹配不区分大小写（Windows 窗口标题
+// 本身也没有大小写语义），这里与之对齐。
+bool wstring_contains_ci(const std::wstring &text, const wchar_t *needle) {
+    if (!needle || !*needle)
+        return true;
+    const size_t len = std::wcslen(needle);
+    if (text.size() < len)
+        return false;
+    for (size_t i = 0; i + len <= text.size(); ++i) {
+        if (::_wcsnicmp(text.c_str() + i, needle, len) == 0)
+            return true;
+    }
+    return false;
+}
+
 } // namespace
 
 void op::Op::EnumWindow(LONG_PTR parent, const wchar_t *title, const wchar_t *class_name, long filter,
@@ -136,6 +153,333 @@ void op::Op::EnumWindow(LONG_PTR parent, const wchar_t *title, const wchar_t *cl
 void op::Op::EnumWindowByProcess(const wchar_t *process_name, const wchar_t *title, const wchar_t *class_name,
                                      long filter, std::wstring &retstring) {
     m_context->window_service.EnumWindow(nullptr, title, class_name, filter, retstring, process_name);
+}
+
+void op::Op::GetWindowThreadId(LONG_PTR hwnd, long *ret) {
+    internal::set_result(ret, 0L);
+    const HWND target = reinterpret_cast<HWND>(hwnd);
+    if (!target || !::IsWindow(target))
+        return;
+    DWORD pid = 0;
+    const DWORD tid = ::GetWindowThreadProcessId(target, &pid);
+    internal::set_result(ret, static_cast<long>(tid));
+}
+
+// EnumWindowByProcessId：以「进程 Id」为唯一进程判据的窗口枚举。
+// 不能直接复用 EnumWindow(process_name) —— 那条路径按**映像名**过滤，同一 exe 多开时
+// 会把所有实例的窗口都吐出来。这里先用 OWNER/GW_OWNER 不可见性等 window API 语义
+// 保持与 EnumWindow 一致，再逐窗口用 GetWindowThreadProcessId 精确比对 pid。
+void op::Op::EnumWindowByProcessId(long process_id, const wchar_t *title, const wchar_t *class_name, long filter,
+                                   std::wstring &retstring) {
+    retstring.clear();
+    if (process_id <= 0) {
+        setlog(L"EnumWindowByProcessId: 非法 process_id=%ld（必须 > 0）", process_id);
+        return;
+    }
+    const bool want_title = (filter & 1) != 0;
+    const bool want_class = (filter & 2) != 0;
+    const bool first_level = (filter & 4) != 0;
+    const bool owner_zero = (filter & 8) != 0;
+    const bool visible_only = (filter & 16) != 0;
+    if (filter < 0 || filter > 31) {
+        setlog(L"EnumWindowByProcessId: 非法 filter=%ld（0~31）", filter);
+        return;
+    }
+    if (want_title && (!title || !*title)) {
+        setlog(L"EnumWindowByProcessId: filter 置位按标题匹配但 title 为空");
+        return;
+    }
+    if (want_class && (!class_name || !*class_name)) {
+        setlog(L"EnumWindowByProcessId: filter 置位按类名匹配但 class_name 为空");
+        return;
+    }
+
+    // 顶层枚举一律从桌面的直接子窗口开始；first_level 决定是否下钻到子窗口。
+    const HWND desktop = ::GetDesktopWindow();
+    std::wstring result;
+
+    const auto match_text = [&](HWND hwnd) {
+        if (want_title && !wstring_contains_ci(get_window_title(hwnd), title))
+            return false;
+        if (want_class && !wstring_contains_ci(get_window_class_name(hwnd), class_name))
+            return false;
+        return true;
+    };
+    const auto accept = [&](HWND hwnd) {
+        if (!::IsWindow(hwnd))
+            return;
+        DWORD pid = 0;
+        ::GetWindowThreadProcessId(hwnd, &pid);
+        if (static_cast<long>(pid) != process_id)
+            return;
+        if (owner_zero && ::GetWindow(hwnd, GW_OWNER) != nullptr)
+            return;
+        if (visible_only && !::IsWindowVisible(hwnd))
+            return;
+        if (!match_text(hwnd))
+            return;
+        if (!result.empty())
+            result.push_back(L',');
+        result += std::to_wstring(reinterpret_cast<unsigned long long>(hwnd));
+    };
+
+    for (HWND w = ::GetWindow(desktop, GW_CHILD); w; w = ::GetWindow(w, GW_HWNDNEXT)) {
+        accept(w);
+        if (first_level) {
+            for (HWND c = ::GetWindow(w, GW_CHILD); c; c = ::GetWindow(c, GW_HWNDNEXT))
+                accept(c);
+        }
+    }
+    retstring = result;
+}
+
+namespace {
+
+// ---- EnumWindowSuper / FindWindowSuper 的 spec 解析 ----
+//
+// spec 是一串「键=值」，用 '|' 或 '&' 连接（均为「与」语义，与大漠同构）。
+// 键都是大小写不敏感；值保留原样（标题/类名区分大小写匹配，与大漠一致）。
+struct WindowSuperSpec {
+    std::wstring class_name;
+    std::wstring title;
+    bool title_fuzzy = false;
+    std::wstring process_name;
+    long pid = 0;
+    bool has_pid = false;
+    LONG_PTR parent = 0;
+    bool has_parent = false;
+    long level = 0;
+    bool has_level = false;
+    bool visible = false;
+    bool has_visible = false;
+    bool enabled = false;
+    bool has_enabled = false;
+    bool regex = false;
+};
+
+bool spec_equals_ci(const std::wstring &a, const wchar_t *b) {
+    return ::_wcsicmp(a.c_str(), b) == 0;
+}
+
+bool parse_window_super_spec(const wchar_t *spec, WindowSuperSpec &out) {
+    if (!spec || !*spec)
+        return false;
+    std::wstring text(spec);
+    size_t pos = 0;
+    while (pos <= text.size()) {
+        size_t end = text.find_first_of(L"|&", pos);
+        if (end == std::wstring::npos)
+            end = text.size();
+        std::wstring token = text.substr(pos, end - pos);
+        pos = end + 1;
+        while (!token.empty() && iswspace(token.front()))
+            token.erase(token.begin());
+        while (!token.empty() && iswspace(token.back()))
+            token.pop_back();
+        if (token.empty())
+            continue;
+        const size_t eq = token.find(L'=');
+        if (eq == std::wstring::npos || eq == 0)
+            return false; // 每个条件必须是 key=value
+        const std::wstring key = token.substr(0, eq);
+        std::wstring value = token.substr(eq + 1);
+        if (spec_equals_ci(key, L"class")) {
+            out.class_name = value;
+        } else if (spec_equals_ci(key, L"title")) {
+            if (!value.empty() && value.front() == L'~') {
+                out.title_fuzzy = true;
+                value.erase(value.begin());
+            }
+            out.title = value;
+        } else if (spec_equals_ci(key, L"process")) {
+            out.process_name = value;
+        } else if (spec_equals_ci(key, L"pid")) {
+            if (value.empty())
+                return false;
+            wchar_t *stop = nullptr;
+            const long parsed = wcstol(value.c_str(), &stop, 10);
+            if (!stop || *stop != L'\0' || parsed <= 0)
+                return false;
+            out.pid = parsed;
+            out.has_pid = true;
+        } else if (spec_equals_ci(key, L"parent")) {
+            if (value.empty())
+                return false;
+            // 支持 0x 前缀与十进制
+            wchar_t *stop = nullptr;
+            const long long parsed = wcstoll(value.c_str(), &stop, 0);
+            if (!stop || *stop != L'\0' || parsed < 0)
+                return false;
+            out.parent = static_cast<LONG_PTR>(parsed);
+            out.has_parent = true;
+        } else if (spec_equals_ci(key, L"level")) {
+            if (value.empty())
+                return false;
+            wchar_t *stop = nullptr;
+            const long parsed = wcstol(value.c_str(), &stop, 10);
+            if (!stop || *stop != L'\0' || parsed < 0)
+                return false;
+            out.level = parsed;
+            out.has_level = true;
+        } else if (spec_equals_ci(key, L"visible")) {
+            out.visible = value == L"1";
+            out.has_visible = true;
+        } else if (spec_equals_ci(key, L"enable")) {
+            out.enabled = value == L"1";
+            out.has_enabled = true;
+        } else if (spec_equals_ci(key, L"regex")) {
+            out.regex = value == L"1";
+        } else {
+            // 未知键：**忽略**（与 OLA 的 level 入口一致——它只认自己那几个键，
+            // 其余静默丢弃）。这里不能改成"整条 spec 失效"：调用方常把一串条件
+            // 混着传（含版本相关的键），一处不认识就连已知条件一起废掉，
+            // 表现是"找不到窗口"，排查成本极高。真正的保护在末尾：
+            // 一个已知条件都没有时仍然返回 false（不会退化成"全匹配"）。
+        }
+    }
+    return !out.class_name.empty() || !out.title.empty() || !out.process_name.empty() || out.has_pid ||
+           out.has_parent || out.has_level || out.has_visible || out.has_enabled;
+}
+
+// 窗口深度：顶层窗口（桌面的直接子窗口）为 0，其子窗口为 1，依此类推。
+// 用 GetParent 逐级上溯而不是拿枚举时的层数，是因为 spec 里只会拿到单个 hwnd，
+// 必须能独立算出某个窗口的绝对深度（parent= 与 level= 组合时才换算成相对深度）。
+long window_depth(HWND hwnd) {
+    long depth = -1;
+    for (HWND w = hwnd; w; w = ::GetParent(w))
+        ++depth;
+    return depth;
+}
+
+// 进程名匹配（不含路径、大小写不敏感）。用 OpenProcess + QueryFullProcessImageNameW 取全路径。
+bool window_process_matches(HWND hwnd, const std::wstring &exe_name) {
+    DWORD pid = 0;
+    ::GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == 0)
+        return false;
+    const HANDLE process = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process)
+        return false;
+    wchar_t buffer[MAX_PATH * 2] = {};
+    DWORD size = static_cast<DWORD>(std::size(buffer));
+    bool matched = false;
+    if (::QueryFullProcessImageNameW(process, 0, buffer, &size)) {
+        const wchar_t *base = std::wcsrchr(buffer, L'\\');
+        base = base ? base + 1 : buffer;
+        matched = spec_equals_ci(base, exe_name.c_str());
+    }
+    ::CloseHandle(process);
+    return matched;
+}
+
+bool regex_match_ci(const std::wstring &text, const std::wstring &pattern) {
+    try {
+        const std::wregex re(pattern, std::regex::icase);
+        return std::regex_search(text, re);
+    } catch (const std::regex_error &) {
+        return false;
+    }
+}
+
+bool window_matches_super(HWND hwnd, const WindowSuperSpec &spec) {
+    if (!hwnd || !::IsWindow(hwnd))
+        return false;
+    if (spec.has_visible && (::IsWindowVisible(hwnd) != 0) != spec.visible)
+        return false;
+    if (spec.has_enabled && (::IsWindowEnabled(hwnd) != 0) != spec.enabled)
+        return false;
+    if (!spec.class_name.empty() && get_window_class_name(hwnd) != spec.class_name)
+        return false;
+    if (!spec.title.empty()) {
+        const std::wstring title = get_window_title(hwnd);
+        if (spec.regex) {
+            if (!regex_match_ci(title, spec.title))
+                return false;
+        } else if (spec.title_fuzzy) {
+            if (title.find(spec.title) == std::wstring::npos)
+                return false;
+        } else if (title != spec.title) {
+            return false;
+        }
+    }
+    if (spec.has_pid) {
+        DWORD pid = 0;
+        ::GetWindowThreadProcessId(hwnd, &pid);
+        if (static_cast<long>(pid) != spec.pid)
+            return false;
+    }
+    if (!spec.process_name.empty() && !window_process_matches(hwnd, spec.process_name))
+        return false;
+    // parent：父句柄必须精确相等（parent=0 即"顶层窗口"，其 GetParent 为 NULL）。
+    // 注意 parent 与 level 是**叠加**关系，不是互斥：早先的实现给了 level 就跳过
+    // parent 校验，结果 parent=<某窗口>&level=0 会把整个桌面都吐回来。
+    const LONG_PTR actual_parent = reinterpret_cast<LONG_PTR>(::GetParent(hwnd));
+    if (spec.has_parent && actual_parent != spec.parent)
+        return false;
+    // level：窗口深度，0 = 顶层窗口。指定 parent 时按**相对 parent** 计深度
+    // （0 = parent 的直接子窗口），与大漠 EnumWindowSuper 里 level 只与 parent
+    // 配合使用的语义一致。默认（不给 level）不限深度 —— 否则不带 level 的 spec
+    // 会静默漏掉所有子窗口，是最典型的"看着能跑但找不到窗口"。
+    if (spec.has_level) {
+        const long base = spec.has_parent ? window_depth(reinterpret_cast<HWND>(spec.parent)) : -1;
+        if (window_depth(hwnd) - base - 1 != spec.level)
+            return false;
+    }
+    return true;
+}
+
+void walk_windows(HWND parent, const std::function<void(HWND)> &visit) {
+    for (HWND w = ::GetWindow(parent, GW_CHILD); w; w = ::GetWindow(w, GW_HWNDNEXT)) {
+        visit(w);
+        walk_windows(w, visit);
+    }
+}
+
+} // namespace
+
+void op::Op::EnumWindowSuper(const wchar_t *spec, long find_type, long sort, std::wstring &ret) {
+    ret.clear();
+    WindowSuperSpec parsed;
+    if (!parse_window_super_spec(spec, parsed)) {
+        setlog(L"EnumWindowSuper: spec 非法或为空：%s", spec ? spec : L"(null)");
+        return;
+    }
+    if (find_type != 0 && find_type != 1) {
+        setlog(L"EnumWindowSuper: 非法 find_type=%ld（0=列表 1=第一个）", find_type);
+        return;
+    }
+    std::vector<HWND> hits;
+    walk_windows(::GetDesktopWindow(), [&](HWND w) {
+        if (window_matches_super(w, parsed))
+            hits.push_back(w);
+    });
+    if (sort == 1) {
+        // 可见且未最小化的优先，其余保持 Z 序（stable_sort 保序）
+        std::stable_sort(hits.begin(), hits.end(), [](HWND a, HWND b) {
+            const bool va = ::IsWindowVisible(a) && !::IsIconic(a);
+            const bool vb = ::IsWindowVisible(b) && !::IsIconic(b);
+            return va && !vb;
+        });
+    }
+    std::wstring out;
+    for (size_t i = 0; i < hits.size(); ++i) {
+        if (i)
+            out.push_back(L',');
+        out += std::to_wstring(reinterpret_cast<unsigned long long>(hits[i]));
+        if (find_type == 1)
+            break;
+    }
+    ret = out;
+}
+
+void op::Op::FindWindowSuper(const wchar_t *spec, LONG_PTR hwnd, long *ret) {
+    internal::set_result(ret, 0L);
+    WindowSuperSpec parsed;
+    if (!parse_window_super_spec(spec, parsed)) {
+        setlog(L"FindWindowSuper: spec 非法或为空：%s", spec ? spec : L"(null)");
+        return;
+    }
+    internal::set_result(ret, window_matches_super(reinterpret_cast<HWND>(hwnd), parsed) ? 1L : 0L);
 }
 
 void op::Op::ClientToScreen(LONG_PTR hwnd, long *x, long *y, long *bret) {

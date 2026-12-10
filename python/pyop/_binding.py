@@ -109,6 +109,7 @@ class Op(object):
 
     def memory(self):
         return _pyop.Op_memory(self)
+    exit_thread_flag_ = property(_pyop.Op_exit_thread_flag__get, _pyop.Op_exit_thread_flag__set)
 
     def Ver(self):
         return _pyop.Op_Ver(self)
@@ -217,6 +218,18 @@ class Op(object):
 
     def FindWindowByProcessId(self, process_id, class_name, title):
         return _pyop.Op_FindWindowByProcessId(self, process_id, class_name, title)
+
+    def GetWindowThreadId(self, hwnd):
+        return _pyop.Op_GetWindowThreadId(self, hwnd)
+
+    def EnumWindowByProcessId(self, process_id, title, class_name, filter):
+        return _pyop.Op_EnumWindowByProcessId(self, process_id, title, class_name, filter)
+
+    def EnumWindowSuper(self, spec, find_type, sort):
+        return _pyop.Op_EnumWindowSuper(self, spec, find_type, sort)
+
+    def FindWindowSuper(self, spec, hwnd):
+        return _pyop.Op_FindWindowSuper(self, spec, hwnd)
 
     def FindWindowEx(self, parent, class_name, title):
         return _pyop.Op_FindWindowEx(self, parent, class_name, title)
@@ -356,8 +369,8 @@ class Op(object):
     def GetRandomNumber(self, min, max):
         return _pyop.Op_GetRandomNumber(self, min, max)
 
-    def GetRandomDouble(self, min, max, ret):
-        return _pyop.Op_GetRandomDouble(self, min, max, ret)
+    def GetRandomDouble(self, min, max):
+        return _pyop.Op_GetRandomDouble(self, min, max)
 
     def GaiLu(self, p):
         return _pyop.Op_GaiLu(self, p)
@@ -677,6 +690,15 @@ class Op(object):
     def SetMouseDelay(self, type, delay):
         return _pyop.Op_SetMouseDelay(self, type, delay)
 
+    def GetMouseSpeed(self):
+        return _pyop.Op_GetMouseSpeed(self)
+
+    def SetSimMode(self, mode):
+        return _pyop.Op_SetSimMode(self, mode)
+
+    def EnableMouseAccuracy(self, enable):
+        return _pyop.Op_EnableMouseAccuracy(self, enable)
+
     def GetKeyState(self, vk_code):
         return _pyop.Op_GetKeyState(self, vk_code)
 
@@ -785,14 +807,17 @@ class Op(object):
     def ARGB2Hex(self, a, r, g, b):
         return _pyop.Op_ARGB2Hex(self, a, r, g, b)
 
-    def RGB2HSV(self, r, g, b, h, s, v):
-        return _pyop.Op_RGB2HSV(self, r, g, b, h, s, v)
+    def RGB2HSV(self, r, g, b):
+        return _pyop.Op_RGB2HSV(self, r, g, b)
 
-    def Hex2HSV(self, color, h, s, v):
-        return _pyop.Op_Hex2HSV(self, color, h, s, v)
+    def Hex2HSV(self, color):
+        return _pyop.Op_Hex2HSV(self, color)
 
     def GetColorHex(self, r, g, b):
         return _pyop.Op_GetColorHex(self, r, g, b)
+
+    def SwapRB(self, color):
+        return _pyop.Op_SwapRB(self, color)
 
     def SetDisplayInput(self, mode):
         return _pyop.Op_SetDisplayInput(self, mode)
@@ -1316,8 +1341,8 @@ class Op(object):
     def WriteFloat(self, hwnd, address, value):
         return _pyop.Op_WriteFloat(self, hwnd, address, value)
 
-    def ReadDouble(self, hwnd, address, ret):
-        return _pyop.Op_ReadDouble(self, hwnd, address, ret)
+    def ReadDouble(self, hwnd, address):
+        return _pyop.Op_ReadDouble(self, hwnd, address)
 
     def WriteDouble(self, hwnd, address, value):
         return _pyop.Op_WriteDouble(self, hwnd, address, value)
@@ -1385,6 +1410,93 @@ class Op(object):
     def ReadFileString(self, file_name):
         return _pyop.Op_ReadFileString(self, file_name)
 
+    def Is64Bit(self):
+        return _pyop.Op_Is64Bit(self)
+
+    def GetOsType(self):
+        return _pyop.Op_GetOsType(self)
+
+    def GetOsBuildNumber(self):
+        return _pyop.Op_GetOsBuildNumber(self)
+
+    def GetCpuUsage(self):
+        return _pyop.Op_GetCpuUsage(self)
+
+    def GetMemoryUsage(self):
+        return _pyop.Op_GetMemoryUsage(self)
+
+    def GetCpuType(self):
+        return _pyop.Op_GetCpuType(self)
+
+    def GetCpuBrand(self):
+        return _pyop.Op_GetCpuBrand(self)
+
+    def GetCpuCount(self):
+        return _pyop.Op_GetCpuCount(self)
+
+    def GetDiskModel(self):
+        return _pyop.Op_GetDiskModel(self)
+
+    def GetDiskReversion(self):
+        return _pyop.Op_GetDiskReversion(self)
+
+    def GetDiskSerial(self):
+        return _pyop.Op_GetDiskSerial(self)
+
+    def GetDir(self, type):
+        return _pyop.Op_GetDir(self, type)
+
+    def GetLocale(self):
+        return _pyop.Op_GetLocale(self)
+
+    def SetLocale(self, locale):
+        return _pyop.Op_SetLocale(self, locale)
+
+    def GetNetTime(self):
+        return _pyop.Op_GetNetTime(self)
+
+    def GetNetTimeByTimeServer(self, server):
+        return _pyop.Op_GetNetTimeByTimeServer(self, server)
+
+    def DisablePowerSave(self):
+        return _pyop.Op_DisablePowerSave(self)
+
+    def DisableScreenSave(self):
+        return _pyop.Op_DisableScreenSave(self)
+
+    def DisableCloseDisplayAndSleep(self):
+        return _pyop.Op_DisableCloseDisplayAndSleep(self)
+
+    def EnablePowerSave(self):
+        return _pyop.Op_EnablePowerSave(self)
+
+    def CheckFontSmooth(self):
+        return _pyop.Op_CheckFontSmooth(self)
+
+    def SetFontSmooth(self, enable):
+        return _pyop.Op_SetFontSmooth(self, enable)
+
+    def CheckFontSmoothType(self):
+        return _pyop.Op_CheckFontSmoothType(self)
+
+    def IsSurrpotVt(self):
+        return _pyop.Op_IsSurrpotVt(self)
+
+    def SetUAC(self, enable):
+        return _pyop.Op_SetUAC(self, enable)
+
+    def ExitOs(self, type):
+        return _pyop.Op_ExitOs(self, type)
+
+    def GetDmCount(self):
+        return _pyop.Op_GetDmCount(self)
+
+    def SetExitThread(self, enable):
+        return _pyop.Op_SetExitThread(self, enable)
+
+    def ReleaseRef(self):
+        return _pyop.Op_ReleaseRef(self)
+
     def WriteStringToFile(self, file_name, content):
         return _pyop.Op_WriteStringToFile(self, file_name, content)
 
@@ -1393,6 +1505,24 @@ class Op(object):
 
     def ToAbsolutePath(self, path):
         return _pyop.Op_ToAbsolutePath(self, path)
+
+    def ReadIni(self, file_name, section, key, def_value):
+        return _pyop.Op_ReadIni(self, file_name, section, key, def_value)
+
+    def WriteIni(self, file_name, section, key, value):
+        return _pyop.Op_WriteIni(self, file_name, section, key, value)
+
+    def DeleteIni(self, file_name, section, key):
+        return _pyop.Op_DeleteIni(self, file_name, section, key)
+
+    def DeleteIniSection(self, file_name, section):
+        return _pyop.Op_DeleteIniSection(self, file_name, section)
+
+    def EnumIniSection(self, file_name):
+        return _pyop.Op_EnumIniSection(self, file_name)
+
+    def EnumIniKey(self, file_name, section):
+        return _pyop.Op_EnumIniKey(self, file_name, section)
 
     def KeyPressHotkey(self, combo):
         return _pyop.Op_KeyPressHotkey(self, combo)
@@ -1421,8 +1551,8 @@ class Op(object):
     def JsonGetString(self, json_text, path):
         return _pyop.Op_JsonGetString(self, json_text, path)
 
-    def JsonGetNumber(self, json_text, path, value):
-        return _pyop.Op_JsonGetNumber(self, json_text, path, value)
+    def JsonGetNumber(self, json_text, path):
+        return _pyop.Op_JsonGetNumber(self, json_text, path)
 
     def JsonGetBool(self, json_text, path):
         return _pyop.Op_JsonGetBool(self, json_text, path)

@@ -92,6 +92,21 @@ OP_C_API intptr_t OP_CALL OpFindWindowByProcessId(op_handle handle, int process_
                                                   const wchar_t *title);
 OP_C_API intptr_t OP_CALL OpFindWindowEx(op_handle handle, intptr_t parent, const wchar_t *class_name,
                                          const wchar_t *title);
+/* ---- 窗口枚举补齐（批 B 2026-12-10）----
+ * OpGetWindowThreadId     : 窗口所属线程 ID；句柄非法返回 0
+ * OpEnumWindowByProcessId : 按**进程 Id** 枚举窗口（filter 语义同 OpEnumWindow，逗号分隔）
+ * OpEnumWindowSuper       : spec="class=x|title=~y|process=a.exe|pid=1|parent=0x1234|level=1|visible=1"
+ *                           '|' 与 '&' 均为「与」分隔；未知键忽略；class 精确/title 精确，title=~ 为包含
+ *                           level: 0=顶层窗口；带 parent 时按相对 parent 的深度算（0=直接子窗口），
+ *                           不带 parent 时按绝对深度；不给 level 表示不限深度
+ *                           find_type 0=列表 1=第一个；sort 0=Z 序 1=可见优先
+ * OpFindWindowSuper       : 单个窗口是否满足 spec：1=是 0=否
+ */
+OP_C_API int OP_CALL OpGetWindowThreadId(op_handle handle, intptr_t hwnd);
+OP_C_API const wchar_t *OP_CALL OpEnumWindowByProcessId(op_handle handle, int process_id, const wchar_t *title,
+                                                        const wchar_t *class_name, int filter);
+OP_C_API const wchar_t *OP_CALL OpEnumWindowSuper(op_handle handle, const wchar_t *spec, int find_type, int sort);
+OP_C_API int OP_CALL OpFindWindowSuper(op_handle handle, const wchar_t *spec, intptr_t hwnd);
 OP_C_API int OP_CALL OpGetClientRect(op_handle handle, intptr_t hwnd, int *x1, int *y1, int *x2, int *y2);
 OP_C_API int OP_CALL OpGetClientSize(op_handle handle, intptr_t hwnd, int *width, int *height);
 OP_C_API intptr_t OP_CALL OpGetForegroundFocus(op_handle handle);
@@ -341,6 +356,14 @@ OP_C_API int OP_CALL OpHWheel(op_handle handle, int delta);
 OP_C_API int OP_CALL OpWheelDown(op_handle handle);
 OP_C_API int OP_CALL OpWheelUp(op_handle handle);
 OP_C_API int OP_CALL OpSetMouseDelay(op_handle handle, const wchar_t *type, int delay);
+/* ---- 鼠标模拟方式（批 B 2026-12-10，对齐 OLA SetSimMode / GetMouseSpeed / EnableMouseAccuracy）----
+ * OpSetSimMode        : 0=硬件级 SendInput（默认） 1=消息级 PostMessage（不移动真实光标，未绑定时退化）
+ * OpGetMouseSpeed     : 系统指针速度 1~20；读不到返回 0
+ * OpEnableMouseAccuracy: 1=关闭系统指针加速（1:1 像素） 0=恢复；先关机保存的原值，无保存值用系统默认
+ */
+OP_C_API int OP_CALL OpSetSimMode(op_handle handle, int mode);
+OP_C_API int OP_CALL OpGetMouseSpeed(op_handle handle);
+OP_C_API int OP_CALL OpEnableMouseAccuracy(op_handle handle, int enable);
 
 // Keyboard
 OP_C_API int OP_CALL OpGetKeyState(op_handle handle, int vk_code);
@@ -1178,11 +1201,11 @@ OP_C_API int OP_CALL OpIs64Bit(op_handle handle, int *ret);
 OP_C_API int OP_CALL OpGetOsType(op_handle handle, int *ret);
 /* 系统 build 号（如 18363）。 */
 OP_C_API int OP_CALL OpGetOsBuildNumber(op_handle handle, int *ret);
-/* CPU 使用率 0~100。内部两次 GetSystemTimes 采样，间隔 200ms，所以本调用至少耗时 200ms。 */
+/* CPU 使用率 0~100。首次调用采样约 200ms；后续按两次调用间隔计算。 */
 OP_C_API double OP_CALL OpGetCpuUsage(op_handle handle, int *ret);
 /* 物理内存：总量/可用量（MB），使用率 0~100。*ret=1 成功。 */
 OP_C_API int OP_CALL OpGetMemoryUsage(op_handle handle, int *total_mb, int *avail_mb, int *used_percent, int *ret);
-/* CPU 型号编号。 */
+/* CPU 架构编号：0=未知 1=x86 2=x64 3=ARM/ARM64。 */
 OP_C_API int OP_CALL OpGetCpuType(op_handle handle, int *ret);
 /* CPU 品牌串。返回调用方需 OpFreeString。 */
 OP_C_API const wchar_t *OP_CALL OpGetCpuBrand(op_handle handle);
@@ -1196,10 +1219,10 @@ OP_C_API const wchar_t *OP_CALL OpGetDiskSerial(op_handle handle);
 OP_C_API const wchar_t *OP_CALL OpGetDir(op_handle handle, int type);
 /* 系统区域设置（如 "zh-CN"）。 */
 OP_C_API const wchar_t *OP_CALL OpGetLocale(op_handle handle);
-/* 设置进程区域与线程 UI 语言（如 "zh-CN"）。*ret=1 成功。 */
+/* 设置调用线程的区域设置（接受 "2052" 或 "zh-CN"）。*ret=1 成功；GetLocale 返回当前线程语言 ID。 */
 OP_C_API int OP_CALL OpSetLocale(op_handle handle, const wchar_t *locale, int *ret);
-/* 网络时间，格式 "YYYY-MM-DD HH:MM:SS"。默认走 time.windows.com:123（SNTP）。
- * 需网络；超时 3 秒后返回空串。 */
+/* 网络时间，格式 "YYYY-MM-DD HH:MM:SS"（本地时区）。默认走 time.windows.com:123（SNTP）；
+ * time_server 可写 "host" 或 "host:port"。需网络；超时 2 秒后返回空串。 */
 OP_C_API const wchar_t *OP_CALL OpGetNetTime(op_handle handle);
 OP_C_API const wchar_t *OP_CALL OpGetNetTimeByTimeServer(op_handle handle, const wchar_t *time_server);
 /* 电源/屏保：只对**当前线程**生效（SetThreadExecutionState 的语义）。
@@ -1214,19 +1237,20 @@ OP_C_API int OP_CALL OpEnablePowerSave(op_handle handle, int *ret);
 OP_C_API int OP_CALL OpCheckFontSmooth(op_handle handle, int *ret);
 OP_C_API int OP_CALL OpSetFontSmooth(op_handle handle, int enable, int *ret);
 OP_C_API int OP_CALL OpCheckFontSmoothType(op_handle handle, int *ret);
-/* 本系统是否支持 VT（虚拟终端序列）。*ret=1 支持。 */
+/* 系统硬件虚拟化支持（Intel VT-x / AMD-V）。*ret=1 支持。 */
 OP_C_API int OP_CALL OpIsSurrpotVt(op_handle handle, int *ret);
 /* 关 UAC：enable 1=关闭（EnableLUA=0）0=开启。写 HKLM 需管理员，*ret=1 已写入但**需重启生效**。 */
 OP_C_API int OP_CALL OpSetUAC(op_handle handle, int enable, int *ret);
 /* 注销/关机/重启/休眠/睡眠：0=注销 1=关机 2=重启 3=休眠 4=睡眠。
  * ⚠ 高危：调用会真的执行。*ret=1 表示请求已发起（不代表机器已经关掉）。
- * 休眠/睡眠走 powrprof!SetSuspendState，注销/关机/重启走 ExitWindowsEx（失败会自动提权重试一次）。 */
+ * 休眠/睡眠走 powrprof!SetSuspendState，注销/关机/重启走 ExitWindowsEx（失败会自动提权重试一次）。
+ * type 必须是 0~4，越界直接返回 0 且不执行任何关机动作。 */
 OP_C_API int OP_CALL OpExitOs(op_handle handle, int type, int *ret);
 /* 显示器数量。 */
 OP_C_API int OP_CALL OpGetDmCount(op_handle handle, int *ret);
 /* 设置"进程退出线程"标志位（仅存到实例里，OP 不消费）。 */
 OP_C_API int OP_CALL OpSetExitThread(op_handle handle, int enable, int *ret);
-/* 释放内部引用（幂等，不会卸载 DLL）。*ret=1。 */
+/* 释放引用（C API 侧无引用计数模型，当前为空操作，不影响实例生命周期）。*ret=1。 */
 OP_C_API int OP_CALL OpReleaseRef(op_handle handle, int *ret);
 
 #ifdef __cplusplus

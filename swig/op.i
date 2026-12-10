@@ -19,6 +19,9 @@
 %apply long *OUTPUT {long *}
 %apply long long *OUTPUT {LONG_PTR *}
 %apply size_t *OUTPUT {size_t *}
+// libop.h 里所有 double * 形参都是 _Out_（GetRandomDouble / RGB2HSV / Hex2HSV /
+// ReadDouble / GetCpuUsage / JsonGetNumber），统一按输出处理，否则调用方要自己传裸指针。
+%apply double *OUTPUT {double *}
 
 %typemap(in) const void * (Py_buffer view) {
     if (PyObject_GetBuffer($input, &view, PyBUF_SIMPLE) != 0) {

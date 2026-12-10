@@ -15,13 +15,18 @@
 // 刻意**不测**：ExitOs（会真关机）、SetUAC（改系统安全策略）、
 // GetNetTime（依赖外网，CI 上必然红且超时 3 秒）。这三条只验签名可达。
 
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include "op_c_api.h"
 
 #include <gtest/gtest.h>
 
 #include <Windows.h>
 
+#include <array>
+#include <cstring>
 #include <string>
+#include <thread>
 
 namespace {
 
@@ -106,8 +111,26 @@ TEST_F(SystemApiTest, GetDirReturnsExistingPaths) {
     }
 }
 
+TEST_F(SystemApiTest, LocaleRoundTripsThroughSetLocale) {
+    const std::wstring before = take(handle, OpGetLocale(handle));
+    ASSERT_FALSE(before.empty());
+
+    int ret = 0;
+    OpSetLocale(handle, L"zh-CN", &ret);
+    if (ret != 1)
+        GTEST_SKIP() << "本机未安装 zh-CN，跳过正向验证";
+    // 读回必须闭环：SetLocale 之后 GetLocale 应立即反映当前线程语言
+    EXPECT_EQ(take(handle, OpGetLocale(handle)), std::wstring(L"2052"));
+
+    wchar_t restore[16] = {};
+    swprintf_s(restore, L"%ls", before.c_str());
+    OpSetLocale(handle, restore, &ret);
+    EXPECT_EQ(take(handle, OpGetLocale(handle)), before) << "恢复原 locale 失败";
+}
+
 TEST_F(SystemApiTest, LocaleIsNumericLanguageId) {
     const std::wstring locale = take(handle, OpGetLocale(handle));
+
     ASSERT_FALSE(locale.empty()) << "GetLocale 不该返回空串";
     // dx 口径是语言 ID 数字串（如 2052）；只要全数字即符合
     for (wchar_t ch : locale)
@@ -205,9 +228,125 @@ TEST_F(SystemApiTest, ReverseCheckWrongExpectationFails) {
     EXPECT_EQ(OpGetCpuCount(handle, nullptr), count) << "同一实例连续两次取值必须一致";
 }
 
-// 高危接口只验"可达 + 空句柄安全"，绝不真正执行
+TEST_F(SystemApiTest, GetNetTimeFallsBackToEmptyOnUnreachableServer) {
+    // "127.0.0.1:1" 上没有 NTP 服务：必须安全返回空串，不能崩、不能把上次结果留下
+    take(handle, OpGetNetTimeByTimeServer(handle, L"127.0.0.1:65000"));
+    const std::wstring t = take(handle, OpGetNetTimeByTimeServer(handle, L"127.0.0.1:1"));
+    EXPECT_TRUE(t.empty()) << "不可达服务器必须返回空串，实际: " << std::string(t.begin(), t.end());
+    // 非法 endpoint 形状同样返回空串
+    EXPECT_TRUE(take(handle, OpGetNetTimeByTimeServer(handle, L"")).empty());
+    EXPECT_TRUE(take(handle, OpGetNetTimeByTimeServer(handle, L"host:notaport")).empty());
+    EXPECT_TRUE(take(handle, OpGetNetTimeByTimeServer(handle, L"host:99999")).empty());
+}
+
+TEST_F(SystemApiTest, TakeHelperDoesNotLeakAcrossCalls) {
+    // C API 的 const wchar_t* 由 handle 持有；连续取两次不同字符串必须互不串味
+    const std::wstring model = take(handle, OpGetDiskModel(handle));
+    const std::wstring brand = take(handle, OpGetCpuBrand(handle));
+    const std::wstring again = take(handle, OpGetDiskModel(handle));
+    EXPECT_EQ(model, again) << "同一实例两次取磁盘型号必须一致";
+    if (!brand.empty() && !model.empty())
+        EXPECT_NE(brand, model) << "CPU 品牌串与磁盘型号不该相同，疑似返回了同一缓冲区";
+}
+
+TEST_F(SystemApiTest, NetTimeAcceptsValidLoopbackNtpReply) {
+    ASSERT_EQ(::WSAStartup(MAKEWORD(2, 2), new WSADATA{}), 0);
+    SOCKET server = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    ASSERT_NE(server, INVALID_SOCKET);
+    sockaddr_in addr = {};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    ASSERT_EQ(::bind(server, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)), 0);
+    int addr_len = sizeof(addr);
+    ASSERT_EQ(::getsockname(server, reinterpret_cast<sockaddr *>(&addr), &addr_len), 0);
+
+    std::thread responder([server] {
+        unsigned char request[512] = {};
+        sockaddr_in peer = {};
+        int peer_len = sizeof(peer);
+        const int n = ::recvfrom(server, reinterpret_cast<char *>(request), sizeof(request), 0,
+                                 reinterpret_cast<sockaddr *>(&peer), &peer_len);
+        if (n >= 48) {
+            std::array<unsigned char, 48> reply = {};
+            reply[0] = 0x24; // VN=4, Mode=4 (server)
+            reply[1] = 1;    // primary stratum
+            std::memcpy(reply.data() + 24, request + 40, 8); // originate = client's transmit nonce
+            // 2024-01-01 00:00:00 UTC, NTP seconds since 1900.
+            const uint32_t seconds = 3913056000u;
+            reply[40] = static_cast<unsigned char>(seconds >> 24);
+            reply[41] = static_cast<unsigned char>(seconds >> 16);
+            reply[42] = static_cast<unsigned char>(seconds >> 8);
+            reply[43] = static_cast<unsigned char>(seconds);
+            ::sendto(server, reinterpret_cast<const char *>(reply.data()), static_cast<int>(reply.size()), 0,
+                     reinterpret_cast<sockaddr *>(&peer), peer_len);
+        }
+    });
+
+    wchar_t endpoint[64] = {};
+    swprintf_s(endpoint, L"127.0.0.1:%u", ntohs(addr.sin_port));
+    const std::wstring time = take(handle, OpGetNetTimeByTimeServer(handle, endpoint));
+    responder.join();
+    ::closesocket(server);
+    ::WSACleanup();
+    ASSERT_EQ(time.size(), 19u);
+    EXPECT_EQ(time[4], L'-');
+    EXPECT_EQ(time[7], L'-');
+    EXPECT_EQ(time[10], L' ');
+    EXPECT_EQ(time[13], L':');
+    EXPECT_EQ(time[16], L':');
+    EXPECT_GE(std::stoi(time.substr(0, 4)), 2020);
+}
+
+TEST_F(SystemApiTest, NetTimeRejectsMalformedLoopbackReply) {
+    ASSERT_EQ(::WSAStartup(MAKEWORD(2, 2), new WSADATA{}), 0);
+    SOCKET server = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    ASSERT_NE(server, INVALID_SOCKET);
+    sockaddr_in addr = {};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    ASSERT_EQ(::bind(server, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)), 0);
+    int addr_len = sizeof(addr);
+    ASSERT_EQ(::getsockname(server, reinterpret_cast<sockaddr *>(&addr), &addr_len), 0);
+
+    std::thread responder([server] {
+        unsigned char request[512] = {};
+        sockaddr_in peer = {};
+        int peer_len = sizeof(peer);
+        if (::recvfrom(server, reinterpret_cast<char *>(request), sizeof(request), 0,
+                       reinterpret_cast<sockaddr *>(&peer), &peer_len) >= 48) {
+            unsigned char reply[48] = {};
+            reply[0] = 0x23; // Mode 3 is a client packet, invalid as a server response.
+            reply[1] = 1;
+            std::memcpy(reply + 24, request + 40, 8);
+            reply[43] = 1;
+            ::sendto(server, reinterpret_cast<const char *>(reply), sizeof(reply), 0,
+                     reinterpret_cast<sockaddr *>(&peer), peer_len);
+        }
+    });
+    wchar_t endpoint[64] = {};
+    swprintf_s(endpoint, L"127.0.0.1:%u", ntohs(addr.sin_port));
+    const std::wstring time = take(handle, OpGetNetTimeByTimeServer(handle, endpoint));
+    responder.join();
+    ::closesocket(server);
+    ::WSACleanup();
+    EXPECT_TRUE(time.empty());
+}
+
+TEST_F(SystemApiTest, HighRiskApisRejectInvalidArgumentsWithoutSideEffects) {
+    int ret = -1;
+    EXPECT_EQ(OpExitOs(handle, -1, &ret), 0);
+    EXPECT_EQ(ret, 0);
+    EXPECT_EQ(OpExitOs(handle, 5, &ret), 0);
+    EXPECT_EQ(ret, 0);
+    EXPECT_EQ(OpSetUAC(handle, -1, &ret), 0);
+    EXPECT_EQ(ret, 0);
+    EXPECT_EQ(OpSetUAC(handle, 2, &ret), 0);
+    EXPECT_EQ(ret, 0);
+}
+
+// ExitOs valid types and SetUAC valid values are deliberately not executed: they can alter the machine.
 TEST(SystemApiHighRiskIsCallableButSkipped, ExitOsAndSetUACAreNotExecuted) {
-    GTEST_SKIP() << "ExitOs 会真的关机、SetUAC 会改系统安全策略；只保证符号可链接，不在测试里执行";
+    GTEST_SKIP() << "Valid ExitOs/SetUAC calls have real machine-wide effects; invalid-argument paths are tested above";
 }
 
 } // namespace

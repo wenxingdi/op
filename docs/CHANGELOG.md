@@ -3,6 +3,85 @@
 > 基线：上游 0.4.8.3（6d6b285，2026-07-07）。以下为本仓库自有迭代记录。
 > 位置：`docs/CHANGELOG.md`（已纳入版本库，每次 fix/feat 提交后追加）；`doc2/CHANGELOG.md` 为历史副本（doc2/ 在 .gitignore）。
 
+### 2026-12-10 第七十八批（feat：批B 窗口枚举/鼠标模拟 + Python 绑定三层补齐；补记批 A/C）
+
+> 批 A（INI 全家桶 + RGB2BGR/BGR2RGB，`8b81d9d`）与批 C（系统信息 30 接口，`44edb70`）
+> 当时只提交了代码与用例，没有 CHANGELOG 记录，本批一并补记。
+
+**一、批 B：窗口枚举 4 + 鼠标模拟 3**
+
+| C API | C++ | 说明 |
+|---|---|---|
+| `OpGetWindowThreadId` | `GetWindowThreadId` | 句柄非法返回 0（用 0 而非 -1 表示"没有"，调用方别当错误码） |
+| `OpEnumWindowByProcessId` | `EnumWindowByProcessId` | 按 **pid** 枚举（原有 `EnumWindowByProcess` 按进程名）；filter 位 1=标题包含 2=类名包含 4=下钻一层 8=owner 为空 16=仅可见 |
+| `OpEnumWindowSuper` | `EnumWindowSuper` | 条件串枚举，返回逗号分隔 hwnd；`find_type` 0=列表 1=只取第一个；`sort` 0=Z 序 1=可见优先 |
+| `OpFindWindowSuper` | `FindWindowSuper` | 单窗口条件判定（不搜索） |
+| `OpSetSimMode` | `SetSimMode` | 0=SendInput 硬件级（默认）1=PostMessage 消息级（不动真实光标） |
+| `OpGetMouseSpeed` | `GetMouseSpeed` | 系统指针速度 1~20 |
+| `OpEnableMouseAccuracy` | `EnableMouseAccuracy` | 1=关系统指针加速 |
+
+spec 语法（`enum_window_super` / `find_window_super` 共用 `parse_window_super_spec`）：
+`class=`（`~` 前缀=包含）、`title=`（`~` 前缀=包含）、`process=`（basename 比）、`pid=`、
+`parent=`（wcstoll base 0，支持 0x）、`level=`、`visible=`、`enable=`、`regex=1`；
+`|` 与 `&` 都是「与」分隔；**未知键静默忽略**（dx 兼容）；一个已知键都没有 → 非法，返回空
+（不退化成"枚举全部"）。
+
+**二、修掉的真实缺陷：`parent` 与 `level` 互斥校验**。原实现里
+
+```cpp
+if (spec.has_parent) { if (!spec.has_level && GetParent(hwnd) != spec.parent) return false; }
+```
+
+一旦 spec 带 `level` 就把 parent 校验整个跳过，`parent=<手上有句柄的根>&level=0` 会把**整个桌面**
+返回；同 `window_level_from_desktop` 把顶层窗口算成 level=1、孙窗口算成 3，与 dx 语义错位。
+改为 `window_depth(HWND)`（`depth=-1` 起逐 `GetParent` 递增，顶层=0），parent 始终强制校验
+（`parent=0` 即顶层），level 单独叠加：`base = has_parent ? depth(parent) : -1;
+depth(hwnd) - base - 1 != level` 则失配（带 parent 时 0=直接子窗口）。
+**反向验证**：修前 `WindowApiBatchBTest` 有 3 条红（level/parent/visible 组合），修后 15/15 绿
+—— 断言确实咬住了缺陷，不是恒真。用例 10 条窗口 + 5 条输入（`tests/window_input_batchb_test.cpp`）。
+
+**三、Python 绑定三层补齐（批 A/B/C 的新 API 一条没进绑定）**
+
+`scripts/run_tests.ps1` 前置门禁 `scripts/check_swig_sync.py` 实测报 **43 个方法缺失**，
+三层都缺同样的 43 个：
+
+| 层 | 修法 | 结果 |
+|---|---|---|
+| SWIG | `swig -python -c++ op.i`（4.4.1）重生成 `op_wrap.cxx` / `pyop.py` | def 471 → **513** |
+| Python 包 | `cp swig/pyop.py python/pyop/_binding.py` | 与 pyop.py 完全一致 |
+| ctypes | `_ffi.py` +73 条签名、`api.py` +316 行 | 公开 def 458 → **505**，门禁 5 个 [OK] |
+
+顺带修了 SWIG typemap 缺口：`op.i` 原本只有 `long*/LONG_PTR*/size_t*/std::wstring&` 的
+`%apply ... OUTPUT`，没有 `double *`，导致 `GetCpuUsage(out double*)`、`RGB2HSV/Hex2HSV`、
+`ReadDouble`、`JsonGetNumber`、`GetRandomDouble` 的 double 输出形参在 Python 侧变成**必填输入参数**
+（`GetCpuUsage() missing 1 required positional argument: 'usage'`）。补
+`%apply double *OUTPUT {double *}` 后签名变干净：`GetCpuUsage()` → `[16.4, 1]`、
+`RGB2HSV(255,0,0)` → `[0.0, 100.0, 100.0, 1]`。
+
+**四、回归**（本机 Win10 1909）
+
+```
+op_test.exe --gtest_print_time=0 --gtest_filter=-*WindowServiceTest.RunAppLaunchesShortcut
+858 tests from 109 suites → 841 PASSED / 0 FAILED / 10 SKIPPED / 7 DISABLED，exit 0
+```
+
+SKIPPED 全是环境项（WGC 进程级熔断、缺素材的 OpenCv 真实图、ExitOS/SetUAC 高危跳过、VNC）。
+本轮新增 `tests/system_net_time_real_test.cpp` 用**本地 UDP 应答器**验 NTP 解析，不依赖外网。
+
+**五、发布件同步（注意：默认参数会同步错目录）**
+
+`op_c_api_x64.dll` 61,585,920 B sha1 `b3eb4270db61`、`op_x64.dll` 61,604,352 B sha1 `97f6df7cb417`
+→ OPTool 四个 Dll 目录 + 仓库 `bin/x64`、`bindings/python/op/bin/x64`；18 个新导出
+`GetProcAddress` 逐个可解析（`OpSwapRB` 只有 C++ 方法没有 C 导出，Python 侧 `swap_rb` 走 `OpRGB2BGR`）。
+
+**踩坑**：`D:\AutoPro\OPTool\sync_op_dll.py` 的默认 `--src` 仍指向旧仓库
+`D:\AutoPro\op-master\op\build\nmake-x64-Release\libop`，不显式传
+`--src D:\AutoPro\op-master\onedll\build\nmake-x64-Release\libop` 会逐项打印"已是最新"、
+把 13:43 的旧 DLL 当成本次构建（正是"修复没生效"的经典假象）；且它第 5 步的 SWIG 同步目标仍是
+旧仓库 `bin/x64`，会 `FileNotFoundError` 中断，本次手工补了 `onedll/bin/x64` 与
+`bindings/python/op/bin/x64`。另：onedll 构建目录缺 `onnxruntime*.dll`/`tools.dll`/`op_x86.dll`
+（单 DLL 交付后 ORT 已静态化），脚本按"必需"清单会直接拒跑，需从旧构建目录补齐伴生文件。
+
 ### 2026-12-10 第七十七批（size：单 DLL 体积无损压缩 —— 资源段 XPRESS-HUFF，−6.3%）
 
 按用户规则「精度有差距就不压缩」，本轮**不动模型精度**，只压资源段字节：

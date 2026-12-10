@@ -123,6 +123,27 @@ class Op:
         value = getattr(self._dll, name)(self._handle, *args, ctypes.byref(ret))
         return value or "", int(ret.value)
 
+    def _call_int_with_ret(self, name: str, *args: Any) -> tuple[int, int]:
+        """调用「int 返回值 + int *ret 出参」的导出，返回 (值, ret)。"""
+        self._check_open()
+        ret = ctypes.c_int(0)
+        value = getattr(self._dll, name)(self._handle, *args, ctypes.byref(ret))
+        return int(value), int(ret.value)
+
+    def _call_double_with_ret(self, name: str, *args: Any) -> tuple[float, int]:
+        """调用「double 返回值 + int *ret 出参」的导出，返回 (值, ret)。"""
+        self._check_open()
+        ret = ctypes.c_int(0)
+        value = getattr(self._dll, name)(self._handle, *args, ctypes.byref(ret))
+        return float(value), int(ret.value)
+
+    def _call_ok_out(self, name: str, *args: Any) -> bool:
+        """调用「int 返回值 + int *ret 出参」的开关类导出，按成功语义返回 bool。"""
+        self._check_open()
+        ret = ctypes.c_int(0)
+        value = getattr(self._dll, name)(self._handle, *args, ctypes.byref(ret))
+        return self._ok(value if value else ret.value, name)
+
     @staticmethod
     def _enum_text(value: str | Enum) -> str:
         return str(value.value) if isinstance(value, Enum) else str(value)
@@ -329,6 +350,47 @@ class Op:
         filter: constants.WindowEnumFilter | int = constants.WindowEnumFilter.ALL,
     ) -> str:
         return self._call_string("OpEnumWindowByProcess", process_name, title, class_name, int(filter))
+
+    def get_window_thread_id(self, hwnd: int) -> int:
+        """窗口所属线程 ID；句柄非法返回 0（不是 -1，别当错误码用）。"""
+        return self._call_int("OpGetWindowThreadId", int(hwnd))
+
+    def enum_window_by_process_id(
+        self,
+        process_id: int,
+        title: str = "",
+        class_name: str = "",
+        filter: constants.WindowEnumFilter | int = constants.WindowEnumFilter.ALL,
+    ) -> str:
+        """按**进程 ID** 枚举窗口，返回逗号分隔的 hwnd 串（按进程名请用 enum_window_by_process）。
+        title/class_name 为空表示不限；filter 语义同 :meth:`enum_window`（0=全部）。"""
+        return self._call_string("OpEnumWindowByProcessId", int(process_id), title, class_name, int(filter))
+
+    def enum_window_super(self, spec: str, find_type: int = 0, sort: int = 0) -> str:
+        """按条件串枚举窗口，返回逗号分隔的 hwnd 串（find_type=1 时只返回第一个）。
+
+        spec 语法（顺序无关，``|`` 与 ``&`` 都是「与」分隔，未知键被忽略）::
+
+            class=Notepad            class=~dpad        类名（=~ 为包含）
+            title=记事本.txt         title=~记事本      标题（=~ 为包含）
+            process=notepad.exe      进程名（带扩展名）
+            pid=1234                 进程 ID；parent=0x1234 父窗口句柄
+            level=1                  层级：0=顶层窗口；带 parent 时按**相对 parent 的深度**
+                                     算（0=直接子窗口），不带 parent 时按绝对深度；
+                                     **不给 level 表示不限深度**
+            visible=1 / enable=1     可见 / 可用
+            regex=^记事本            title 正则匹配
+        一个已知条件都没有 → 视为非法，返回空串（不是「枚举全部」）。
+
+        find_type：0=返回列表 1=只取第一个；sort：0=Z 序（前景在前）1=可见优先。
+        """
+        return self._call_string("OpEnumWindowSuper", spec, int(find_type), int(sort))
+
+    def find_window_super(self, spec: str, hwnd: int = 0) -> bool:
+        """判断**单个** hwnd 是否满足 spec（spec 语法同 :meth:`enum_window_super`）；
+        满足返回 True。注意它不搜索窗口，只做条件判定：hwnd 传 0 或非法句柄恒为 False。
+        """
+        return self._call_int("OpFindWindowSuper", spec, int(hwnd)) == 1
 
     def enum_process(self, name: str = "") -> str:
         return self._call_string("OpEnumProcess", name)
@@ -624,6 +686,168 @@ class Op:
         """生成大写 GUID 文本（8-4-4-4-12，无花括号）。"""
         return self._call_string("OpGenerateGuid")
 
+    # ---- 系统信息（批 C 2026-12-10，对齐 dx 的"系统"分类）----
+    # 失败约定：数值类取不到写 -1（字符串类返回空串）；真取不到时底层 *ret 也是 0，
+    # 所以**别用空串/0 区分"没取到"和"取到空"**，需要严格判失败请用返回 (值, ret) 的写法。
+    # 高危组（exit_os / set_uac）会写审计日志，set_uac 改注册表需重启才生效。
+    def is64_bit(self) -> bool:
+        """是否 64 位操作系统（注意是操作系统位数，不是当前进程位数）。"""
+        return self._call_int_with_ret("OpIs64Bit")[0] == 1
+
+    def get_os_type(self) -> int:
+        """系统类型：0=未知 1=Win7 2=Win8 3=Win8.1 4=Win10 5=Win11 100=Server。
+        判定靠 build 号（>=22000 记 Win11），读不到返回 -1。"""
+        return self._call_int_with_ret("OpGetOsType")[0]
+
+    def get_os_build_number(self) -> int:
+        """系统 build 号（本机 1909 即 18363）；读不到返回 -1。"""
+        return self._call_int_with_ret("OpGetOsBuildNumber")[0]
+
+    def get_cpu_usage(self) -> tuple[float, int]:
+        """CPU 使用率 0~100，返回 (usage, ret) 两元组（与 pyop 侧口径一致）。
+
+        **首次调用要采样约 200ms**，后续按两次调用间隔计算；取不到时 usage 为 -1.0、ret 为 0。
+        高频轮询请配合 delay，别在循环里裸调。
+        """
+        return self._call_double_with_ret("OpGetCpuUsage")
+
+    def get_memory_usage(self) -> tuple[int, int, int, int]:
+        """物理内存，返回 (总量 MB, 可用 MB, 使用率 0~100, ret)；失败时前三项 -1。"""
+        total = ctypes.c_int(-1)
+        avail = ctypes.c_int(-1)
+        percent = ctypes.c_int(-1)
+        ret = ctypes.c_int(0)
+        self._dll.OpGetMemoryUsage(
+            self._handle, ctypes.byref(total), ctypes.byref(avail), ctypes.byref(percent), ctypes.byref(ret)
+        )
+        return int(total.value), int(avail.value), int(percent.value), int(ret.value)
+
+    def get_memory_usage(self) -> tuple[int, int, int]:
+        """物理内存，返回 (总量 MB, 可用 MB, 使用率 0~100)；失败返回 (-1, -1, -1)。"""
+        total = ctypes.c_int(-1)
+        avail = ctypes.c_int(-1)
+        percent = ctypes.c_int(-1)
+        ret = ctypes.c_int(0)
+        ok = self._dll.OpGetMemoryUsage(
+            self._handle, ctypes.byref(total), ctypes.byref(avail), ctypes.byref(percent), ctypes.byref(ret)
+        )
+        if not ok and not ret.value:
+            return -1, -1, -1
+        return int(total.value), int(avail.value), int(percent.value)
+
+    def get_cpu_type(self) -> int:
+        """CPU 架构：0=未知 1=x86 2=x64 3=ARM/ARM64；读不到返回 -1。"""
+        return self._call_int_with_ret("OpGetCpuType")[0]
+
+    def get_cpu_brand(self) -> str:
+        """CPU 品牌串（如 "Intel(R) Core(TM) i7-9700 CPU @ 3.00GHz"）；取不到返回空串。"""
+        return self._call_string("OpGetCpuBrand")
+
+    def get_cpu_count(self) -> int:
+        """逻辑核数；读不到返回 -1。"""
+        return self._call_int_with_ret("OpGetCpuCount")[0]
+
+    def get_disk_model(self) -> str:
+        """系统盘型号；取不到返回空串（虚拟机/部分 NVMe 可能拿不到）。"""
+        return self._call_string("OpGetDiskModel")
+
+    def get_disk_reversion(self) -> str:
+        """系统盘固件版本（方法名沿用 dx 的拼写 reversion）；取不到返回空串。"""
+        return self._call_string("OpGetDiskReversion")
+
+    def get_disk_serial(self) -> str:
+        """系统盘序列号；取不到返回空串。"""
+        return self._call_string("OpGetDiskSerial")
+
+    def get_dir(self, type: int = 0) -> str:
+        """常用目录：0=当前工作目录 1=模块(DLL/exe)所在目录 2=系统目录 3=Windows 目录。
+        type 越界按 0 处理；失败返回空串。"""
+        return self._call_string("OpGetDir", int(type))
+
+    def get_locale(self) -> str:
+        """系统区域设置串（如 "zh-CN"；本机实测口径见下）。
+        ⚠ 底层 GetLocale 在部分 build 上返回语言 ID 数字串（如 "2052"），要稳定的 BCP-47
+        标签请用 set_locale 设置后自行记录，或直接调 Windows GetUserDefaultLocaleName。"""
+        return self._call_string("OpGetLocale")
+
+    def set_locale(self, locale: str) -> bool:
+        """设置**调用线程**的区域设置（接受 "2052" 或 "zh-CN"）；成功返回 True。
+        ⚠ 只影响当前线程的 CRT 区域，不改进程全局、更不改系统区域设置。"""
+        return self._call_ok_out("OpSetLocale", locale)
+
+    def get_net_time(self) -> str:
+        """网络时间 "YYYY-MM-DD HH:MM:SS"（本地时区），默认走 time.windows.com:123。
+        需网络且超时 2 秒，失败返回空串。"""
+        return self._call_string("OpGetNetTime")
+
+    def get_net_time_by_time_server(self, time_server: str) -> str:
+        """同 :meth:`get_net_time`，但可指定服务器：'host' 或 'host:port'（SNTP/UDP）。"""
+        return self._call_string("OpGetNetTimeByTimeServer", time_server)
+
+    # ⚠ 电源/屏保四项只对**当前线程**生效（SetThreadExecutionState 语义）：
+    # 后台线程调一次救不了主线程的睡眠 —— 要在真正跑长任务的那个线程上调。
+    def disable_power_save(self) -> bool:
+        """阻止当前线程所在系统进入睡眠/待机。"""
+        return self._call_ok_out("OpDisablePowerSave")
+
+    def disable_screen_save(self) -> bool:
+        """阻止当前线程期间屏幕保护/关屏。"""
+        return self._call_ok_out("OpDisableScreenSave")
+
+    def disable_close_display_and_sleep(self) -> bool:
+        """同时阻止关闭显示器与睡眠（= CONTINUOUS|SYSTEM_REQUIRED 组合）。"""
+        return self._call_ok_out("OpDisableCloseDisplayAndSleep")
+
+    def enable_power_save(self) -> bool:
+        """恢复电源管理（撤销上面三项对本线程的阻止）。"""
+        return self._call_ok_out("OpEnablePowerSave")
+
+    def check_font_smooth(self) -> int:
+        """系统字体平滑是否开启：1=开 0=关 -1=失败。"""
+        return self._call_int_with_ret("OpCheckFontSmooth")[0]
+
+    def set_font_smooth(self, enable: bool) -> bool:
+        """开/关系统字体平滑（写用户的视觉效果注册表，需注销或重启生效）。"""
+        return self._call_ok_out("OpSetFontSmooth", 1 if enable else 0)
+
+    def check_font_smooth_type(self) -> int:
+        """字体平滑类型：1=标准（Standard）2=ClearType -1=失败。"""
+        return self._call_int_with_ret("OpCheckFontSmoothType")[0]
+
+    def is_surrpot_vt(self) -> bool:
+        """系统是否支持硬件虚拟化（Intel VT-x / AMD-V）。方法名沿用库内既有拼写 surrpot。"""
+        return self._call_int_with_ret("OpIsSurrpotVt")[0] == 1
+
+    def set_uac(self, enable: bool) -> bool:
+        """关/开 UAC：True=关闭（EnableLUA=0）False=开启。
+        ⚠ 高危：写 HKLM 需管理员权限，返回 True 只表示**已写入**，要**重启**才生效。"""
+        return self._call_ok_out("OpSetUAC", 1 if enable else 0)
+
+    def exit_os(self, type: int = 1) -> bool:
+        """注销/关机/重启/休眠/睡眠：0=注销 1=关机 2=重启 3=休眠 4=睡眠。
+
+        ⚠ **高危：调用会真的执行**（休眠/睡眠走 powrprof!SetSuspendState，
+        注销/关机/重启走 ExitWindowsEx，失败会自动提权重试一次）。返回 True 只表示请求已发起，
+        不代表机器已经关掉。type 必须 0~4，越界直接返回 False 且不执行任何动作。
+        """
+        if not 0 <= int(type) <= 4:
+            return False
+        return self._call_ok_out("OpExitOs", int(type))
+
+    def get_dm_count(self) -> int:
+        """显示器数量；读不到返回 -1。"""
+        return self._call_int_with_ret("OpGetDmCount")[0]
+
+    def set_exit_thread(self, enable: bool) -> bool:
+        """设置"进程退出线程"标志位。⚠ 只是把标志存到实例里，OP 自身**不消费**它，
+        要它生效得由你的脚本主循环自己检查。"""
+        return self._call_ok_out("OpSetExitThread", 1 if enable else 0)
+
+    def release_ref(self) -> bool:
+        """释放引用。C API 侧没有引用计数模型，当前是空操作（恒 True），
+        实例生命周期请用 close()。"""
+        return self._call_ok_out("OpReleaseRef")
+
     # Crypto 补全（2026-11-23）：流式文件哈希 / AES-256-GCM / PBKDF2 / RSA
     def md5_file(self, file_name: str | Path) -> str:
         """流式计算文件 MD5（32 位小写十六进制）；文件不存在或读失败返回空串。"""
@@ -831,6 +1055,12 @@ class Op:
         """主从链路诊断 JSON：{"enabled":0|1,"master":N,"as_master_of":N,"as_slave_of":N,
         "async_dropped":N,"queue":N}。"""
         return self._call_string("OpInputSyncStatus")
+
+    def input_bus_identity(self) -> int:
+        """输入事件总线单例的标识指针，**只用于排障**：同一份 DLL 的两个实例应拿到相同值，
+        不同值说明输入模块被重复加载（互录/丢事件的常见根因）。不能当句柄用，也不用释放。"""
+        self._check_open()
+        return int(self._dll.OpInputBusIdentity(self._handle) or 0)
 
     def input_record(self, action: int, path: str = "") -> tuple[str, int]:
         """录制。action 0=START（path 为空自动生成 input_record_YYYYmmdd_HHMMSS.jsonl）
@@ -1126,6 +1356,29 @@ class Op:
 
     def set_mouse_delay(self, delay_type: constants.MouseDelayType | str, delay: int) -> bool:
         return self._call_ok("OpSetMouseDelay", self._enum_text(delay_type), int(delay))
+
+    def set_sim_mode(self, mode: int | str) -> bool:
+        """设置鼠标模拟方式：0 / "sendinput" = 硬件级 SendInput（默认）；
+        1 / "postmessage" = 消息级 PostMessage（不移动真实光标，未绑定窗口时退化为硬件级）。"""
+        if isinstance(mode, str):
+            key = mode.strip().lower()
+            if key in ("message", "postmessage", "post_message", "1"):
+                mode = 1
+            elif key in ("sendinput", "hardware", "0"):
+                mode = 0
+            else:
+                raise ValueError(f"unknown sim mode: {mode!r}")
+        return self._call_ok("OpSetSimMode", int(mode))
+
+    def get_mouse_speed(self) -> int:
+        """读系统指针速度 1~20；读不到返回 0（可用它保存原值再 set_mouse_speed 恢复）。"""
+        return self._call_int("OpGetMouseSpeed")
+
+    def enable_mouse_accuracy(self, enable: bool) -> bool:
+        """True=关闭系统指针加速，让鼠标按 1:1 像素移动（拟人化定位更准）；False=恢复。
+        关闭时先保存系统原值，恢复时用保存值，没有保存值则用系统默认（阈值 6/10、速度 1、加速 0）。
+        ⚠ 这是**系统级**设置，会影响用户自己的鼠标手感，用完记得恢复。"""
+        return self._call_ok("OpEnableMouseAccuracy", 1 if enable else 0)
 
     # Keyboard
     def get_key_state(self, vk_code: int) -> int:
@@ -1433,8 +1686,37 @@ class Op:
         """RGB 分量转 "RRGGBB"（大写），分量越界按 0/255 截断。"""
         return self._call_string("OpGetColorHex", int(r), int(g), int(b))
 
+    def rgb2bgr(self, color: str) -> str:
+        """颜色串 R↔B 互换（"FF0000" → "0000FF"），用于迁移大漠 BGR 口径的脚本。
+        输出恒为**大写**十六进制（输入小写也会被规范化）；8 位带 alpha 时 alpha 保持在最前。
+        输入非法（非 6/8 位十六进制）返回空串。等价于 :meth:`swap_rb`。"""
+        return self._call_string("OpRGB2BGR", color)
+
+    def bgr2rgb(self, color: str) -> str:
+        """颜色串 B↔R 互换；与 :meth:`rgb2bgr` 变换完全相同（都是交换首尾字节），
+        保留两个名字只为让迁移脚本逐行对应。输出大写；输入非法返回空串。"""
+        return self._call_string("OpBGR2RGB", color)
+
+    def swap_rb(self, color: str) -> str:
+        """R↔B 互换的正名（= rgb2bgr = bgr2rgb）；输出大写十六进制，输入非法返回空串。"""
+        return self._call_string("OpRGB2BGR", color)
+
     def set_display_input(self, mode: constants.DisplayInputMode | str) -> bool:
         return self._call_ok("OpSetDisplayInput", self._enum_text(mode))
+
+    def request_capture_for_test(self, mem_mode: str, x1: int, y1: int, width: int, height: int):
+        """测试专用：直接驱动 BindingSession::requestCapture 的 pic/mem 路径，用于验证越界防御。
+
+        返回 ``(ret, pixel)``：ret 1=成功（pixel 为截到区域左上角像素的 (B,G,R,A) 四元组）；
+        0=被越界检查拒绝；<0=mem_mode 设置失败（此时 pixel 为 None）。
+        ⚠ 这是给自检用的钩子，正常业务请用 capture()；它不吃 handle，用哪个实例的显示器配置
+        取 DLL 全局状态。
+        """
+        out = (ctypes.c_ubyte * 4)()
+        ret = int(self._dll.OpRequestCaptureForTest(mem_mode, int(x1), int(y1), int(width), int(height), out))
+        if ret == 1:
+            return ret, (int(out[0]), int(out[1]), int(out[2]), int(out[3]))
+        return ret, None
 
     def load_pic(self, file_name: str | Path) -> bool:
         return self._call_ok("OpLoadPic", str(file_name))
@@ -2524,6 +2806,41 @@ class Op:
     def to_absolute_path(self, path: str | Path) -> str:
         """相对路径转绝对路径（基于 SetPath 全局目录或进程目录）。"""
         return self._call_string("OpToAbsolutePath", str(path))
+
+    # ---- INI 读写（批 A 2026-12-10）----
+    # 标准 INI 文本，UTF-8 带 BOM 落盘；节名/键名大小写不敏感；写回保留原注释与节顺序。
+    # 写入是**原子替换**（先写 .optmp 再 MoveFileEx），进程崩在写一半也不会留下半截文件。
+    def read_ini(
+        self,
+        file_name: str | Path,
+        section: str,
+        key: str,
+        def_value: str = "",
+    ) -> str:
+        """读 INI 键值；文件不存在 / 无该节该键时返回 def_value（不抛错）。"""
+        return self._call_string("OpReadIni", str(file_name), section, key, def_value)
+
+    def write_ini(self, file_name: str | Path, section: str, key: str, value: str) -> bool:
+        """写 INI 键值：节/键不存在则创建，存在则就地替换（保留其它内容与顺序）。"""
+        return self._call_ok("OpWriteIni", str(file_name), section, key, value)
+
+    def delete_ini(self, file_name: str | Path, section: str, key: str) -> bool:
+        """删除单个键；键不存在视为成功。"""
+        return self._call_ok("OpDeleteIni", str(file_name), section, key)
+
+    def delete_ini_section(self, file_name: str | Path, section: str) -> bool:
+        """删除整个节（含节内全部键）；节不存在视为成功。"""
+        return self._call_ok("OpDeleteIniSection", str(file_name), section)
+
+    def enum_ini_section(self, file_name: str | Path) -> str:
+        """枚举全部节名，返回 "a|b|c"（与枚举文件列表同风格）；文件不存在返回空串。"""
+        return self._call_string("OpEnumIniSection", str(file_name))
+
+    def enum_ini_key(self, file_name: str | Path, section: str = "") -> str:
+        """枚举节内键名，返回 "a|b|c"；section 传空串 = 枚举全文所有键（去重保序）。
+        文件不存在返回空串。"""
+        return self._call_string("OpEnumIniKey", str(file_name), section)
+
 
     # QR code
     def decode_qrcode(self, x1: int, y1: int, x2: int, y2: int) -> str:
