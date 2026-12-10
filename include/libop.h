@@ -126,6 +126,12 @@ class OP_API Op {
     static std::atomic<int> s_id;
 
   public:
+    // 批 C（2026-12-10）：SetExitThread 设置的标志。放在 public 是为了让 OpSystem.cpp
+    // 不用再动 private 区；语义上只是给宿主判断"退出线程时是否连带进程退出"的自定义位，
+    // OP 自身不消费它（真正的线程退出由宿主控制）。
+    int exit_thread_flag_ = 0;
+
+  public:
     // 以下 public 接口的参数需标注 SAL 2.0（_In_ / _Out_ / _Inout_）
     //---------------基本设置/属性-------------------
 
@@ -1496,6 +1502,65 @@ class OP_API Op {
     void GetFileSize(_In_ const wchar_t *file_name, _Out_ int64_t *size, _Out_ long *ret);
     // 读取文本文件全部内容（按 UTF-8 解码；BOM 自动剔除）。失败/空文件返回空串。
     void ReadFileString(_In_ const wchar_t *file_name, _Out_ std::wstring &retstr);
+
+    //----------------------system（批次 C 2026-12-10）-------------------------
+    // 系统信息族。失败约定：数值类返回 -1，字符串类返回空串（与 dx 对齐）。
+    // 是否 64 位系统。ret=1 是，0 否。
+    void Is64Bit(_Out_ long *ret);
+    // 系统类型：0=未知 1=Win7 2=Win8 3=Win8.1 4=Win10 5=Win11 100=Server。
+    void GetOsType(_Out_ long *ret);
+    // 系统 build 号（如 18363）。
+    void GetOsBuildNumber(_Out_ long *ret);
+    // CPU 使用率（整机 0~100，两次 GetSystemTimes 采样间隔 200ms）。
+    void GetCpuUsage(_Out_ double *usage, _Out_ long *ret);
+    // 物理内存：总量/可用量（MB）+ 使用率（0~100）。失败 ret=0。
+    void GetMemoryUsage(_Out_ long *total_mb, _Out_ long *avail_mb, _Out_ long *used_percent, _Out_ long *ret);
+    // CPU 型号编号。
+    void GetCpuType(_Out_ long *ret);
+    // CPU 品牌字符串（如 "Intel(R) Core(TM) i7-9750H CPU @ 2.60GHz"）。
+    void GetCpuBrand(_Out_ std::wstring &retstr);
+    // CPU 核心数（逻辑核）。
+    void GetCpuCount(_Out_ long *ret);
+    // 系统盘型号 / 固件版本 / 序列号。取不到返回空串。
+    void GetDiskModel(_Out_ std::wstring &retstr);
+    void GetDiskReversion(_Out_ std::wstring &retstr);
+    void GetDiskSerial(_Out_ std::wstring &retstr);
+    // 常用目录：0=当前工作目录 1=模块目录 2=系统目录 3=Windows 目录。
+    void GetDir(_In_ int type, _Out_ std::wstring &retstr);
+    // 系统区域设置（dx 口径：语言 ID 数字串，如 "2052"）。
+    void GetLocale(_Out_ std::wstring &retstr);
+    // 设置进程区域/线程 UI 语言（接受 "2052" 或 "zh-CN"）。ret=1 成功。
+    void SetLocale(_In_ const wchar_t *locale, _Out_ long *ret);
+    // 网络时间（YYYY-MM-DD HH:MM:SS）。默认 time.windows.com。
+    void GetNetTime(_Out_ std::wstring &retstr);
+    void GetNetTimeByTimeServer(_In_ const wchar_t *server, _Out_ std::wstring &retstr);
+    // 阻止系统待机/休眠/关屏（仅当前线程有效，返回后不恢复）。ret=1 成功。
+    void DisablePowerSave(_Out_ long *ret);
+    // 关闭屏幕保护。ret=1 成功。
+    void DisableScreenSave(_Out_ long *ret);
+    // 同时阻止关屏与睡眠。ret=1 成功。
+    void DisableCloseDisplayAndSleep(_Out_ long *ret);
+    // 恢复默认电源行为（清掉本线程的 ExecutionState）。ret=1 成功。
+    void EnablePowerSave(_Out_ long *ret);
+    // 字体平滑是否开启（1=开 0=关 -1=失败）。
+    void CheckFontSmooth(_Out_ long *ret);
+    // 设置字体平滑（enable 非 0 开启）。ret=1 成功。
+    void SetFontSmooth(_In_ int enable, _Out_ long *ret);
+    // 字体平滑类型（1=标准 2=ClearType）。
+    void CheckFontSmoothType(_Out_ long *ret);
+    // 当前系统是否支持 VT（虚拟终端序列）。ret=1 支持。
+    void IsSurrpotVt(_Out_ long *ret);
+    // 关闭 UAC 的注册表开关（需重启生效，需管理员）。ret=1 成功。
+    void SetUAC(_In_ int enable, _Out_ long *ret);
+    // 注销/关机/重启/休眠/睡眠：0=注销 1=关机 2=重启 3=休眠 4=睡眠。ret=1 已发起。
+    // 高危：只有 type 合法时才真正执行，调用前请先确认（内部会 setlog 审计）。
+    void ExitOs(_In_ int type, _Out_ long *ret);
+    // 显示器数量。
+    void GetDmCount(_Out_ long *ret);
+    // 设置宿主进程退出线程的标志位（OP 自身不消费，供调用方自行查询）。
+    void SetExitThread(_In_ int enable, _Out_ long *ret);
+    // 释放 OP 内部引用计数（幂等，不会真正卸载 DLL）。ret=1。
+    void ReleaseRef(_Out_ long *ret);
     // 写入文本文件（UTF-8 带 BOM，覆盖写）。ret=1 成功。
     void WriteStringToFile(_In_ const wchar_t *file_name, _In_ const wchar_t *content, _Out_ long *ret);
     // 路径解析：flag 0=文件名含扩展名 1=仅文件名 2=仅扩展名(含.) 3=目录部分

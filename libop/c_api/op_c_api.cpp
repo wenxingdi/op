@@ -3642,4 +3642,229 @@ const void *OP_CALL OpInputBusIdentity(op_handle handle) {
     return op::input::InputEventBus::instance().identity();
 }
 }
+
+/* ============================ 系统信息（批次 C 2026-12-10）============================ */
+
+extern "C" {
+
+int OP_CALL OpIs64Bit(op_handle handle, int *ret) {
+    out_int(ret, 0);
+    return call_ret(handle, [&](op::Op &op, long *r) {
+        op.Is64Bit(r);
+        out_int(ret, *r);
+    });
 }
+
+int OP_CALL OpGetOsType(op_handle handle, int *ret) {
+    out_int(ret, 0);
+    return call_ret(handle, [&](op::Op &op, long *r) {
+        op.GetOsType(r);
+        out_int(ret, *r);
+    });
+}
+
+int OP_CALL OpGetOsBuildNumber(op_handle handle, int *ret) {
+    out_int(ret, 0);
+    return call_ret(handle, [&](op::Op &op, long *r) {
+        op.GetOsBuildNumber(r);
+        out_int(ret, *r);
+    });
+}
+
+double OP_CALL OpGetCpuUsage(op_handle handle, int *ret) {
+    out_int(ret, 0);
+    if (!handle)
+        return -1.0;
+
+    CallScope scope(handle);
+    try {
+        double usage = 0.0;
+        long r = 0;
+        handle->op.GetCpuUsage(&usage, &r);
+        out_int(ret, r);
+        return usage;
+    } catch (const std::exception &e) {
+        setlog("op_c_api: exception escaped to C boundary in OpGetCpuUsage: %s", e.what());
+        return -1.0;
+    } catch (...) {
+        setlog("op_c_api: unknown exception escaped to C boundary in OpGetCpuUsage");
+        return -1.0;
+    }
+}
+
+int OP_CALL OpGetMemoryUsage(op_handle handle, int *total_mb, int *avail_mb, int *used_percent, int *ret) {
+    out_int(ret, 0);
+    out_int(total_mb, -1);
+    out_int(avail_mb, -1);
+    out_int(used_percent, -1);
+    return call_ret(handle, [&](op::Op &op, long *r) {
+        long total = -1, avail = -1, percent = -1;
+        op.GetMemoryUsage(&total, &avail, &percent, r);
+        out_int(total_mb, total);
+        out_int(avail_mb, avail);
+        out_int(used_percent, percent);
+        out_int(ret, *r);
+    });
+}
+
+int OP_CALL OpGetCpuType(op_handle handle, int *ret) {
+    out_int(ret, 0);
+    return call_ret(handle, [&](op::Op &op, long *r) {
+        op.GetCpuType(r);
+        out_int(ret, *r);
+    });
+}
+
+const wchar_t *OP_CALL OpGetCpuBrand(op_handle handle) {
+    return call_string(handle, [&](op::Op &op, std::wstring &s) { op.GetCpuBrand(s); });
+}
+
+int OP_CALL OpGetCpuCount(op_handle handle, int *ret) {
+    out_int(ret, 0);
+    return call_ret(handle, [&](op::Op &op, long *r) {
+        op.GetCpuCount(r);
+        out_int(ret, *r);
+    });
+}
+
+const wchar_t *OP_CALL OpGetDiskModel(op_handle handle) {
+    return call_string(handle, [&](op::Op &op, std::wstring &s) { op.GetDiskModel(s); });
+}
+
+const wchar_t *OP_CALL OpGetDiskReversion(op_handle handle) {
+    return call_string(handle, [&](op::Op &op, std::wstring &s) { op.GetDiskReversion(s); });
+}
+
+const wchar_t *OP_CALL OpGetDiskSerial(op_handle handle) {
+    return call_string(handle, [&](op::Op &op, std::wstring &s) { op.GetDiskSerial(s); });
+}
+
+const wchar_t *OP_CALL OpGetDir(op_handle handle, int type) {
+    return call_string(handle, [&](op::Op &op, std::wstring &s) { op.GetDir(type, s); });
+}
+
+const wchar_t *OP_CALL OpGetLocale(op_handle handle) {
+    return call_string(handle, [&](op::Op &op, std::wstring &s) { op.GetLocale(s); });
+}
+
+int OP_CALL OpSetLocale(op_handle handle, const wchar_t *locale, int *ret) {
+    out_int(ret, 0);
+    return call_ret(handle, [&](op::Op &op, long *r) {
+        op.SetLocale(locale ? locale : L"", r);
+        out_int(ret, *r);
+    });
+}
+
+const wchar_t *OP_CALL OpGetNetTime(op_handle handle) {
+    return call_string(handle, [&](op::Op &op, std::wstring &s) { op.GetNetTime(s); });
+}
+
+const wchar_t *OP_CALL OpGetNetTimeByTimeServer(op_handle handle, const wchar_t *time_server) {
+    return call_string(handle, [&](op::Op &op, std::wstring &s) { op.GetNetTimeByTimeServer(time_server, s); });
+}
+
+int OP_CALL OpDisablePowerSave(op_handle handle, int *ret) {
+    out_int(ret, 0);
+    return call_ret(handle, [&](op::Op &op, long *r) {
+        op.DisablePowerSave(r);
+        out_int(ret, *r);
+    });
+}
+
+int OP_CALL OpDisableScreenSave(op_handle handle, int *ret) {
+    out_int(ret, 0);
+    return call_ret(handle, [&](op::Op &op, long *r) {
+        op.DisableScreenSave(r);
+        out_int(ret, *r);
+    });
+}
+
+int OP_CALL OpDisableCloseDisplayAndSleep(op_handle handle, int *ret) {
+    out_int(ret, 0);
+    return call_ret(handle, [&](op::Op &op, long *r) {
+        op.DisableCloseDisplayAndSleep(r);
+        out_int(ret, *r);
+    });
+}
+
+int OP_CALL OpEnablePowerSave(op_handle handle, int *ret) {
+    out_int(ret, 0);
+    return call_ret(handle, [&](op::Op &op, long *r) {
+        op.EnablePowerSave(r);
+        out_int(ret, *r);
+    });
+}
+
+int OP_CALL OpCheckFontSmooth(op_handle handle, int *ret) {
+    out_int(ret, -1);
+    return call_ret(handle, [&](op::Op &op, long *r) {
+        op.CheckFontSmooth(r);
+        out_int(ret, *r);
+    });
+}
+
+int OP_CALL OpSetFontSmooth(op_handle handle, int enable, int *ret) {
+    out_int(ret, 0);
+    return call_ret(handle, [&](op::Op &op, long *r) {
+        op.SetFontSmooth(enable, r);
+        out_int(ret, *r);
+    });
+}
+int OP_CALL OpCheckFontSmoothType(op_handle handle, int *ret) {
+    out_int(ret, -1);
+    return call_ret(handle, [&](op::Op &op, long *r) {
+        op.CheckFontSmoothType(r);
+        out_int(ret, *r);
+    });
+}
+
+int OP_CALL OpIsSurrpotVt(op_handle handle, int *ret) {
+    out_int(ret, 0);
+    return call_ret(handle, [&](op::Op &op, long *r) {
+        op.IsSurrpotVt(r);
+        out_int(ret, *r);
+    });
+}
+
+int OP_CALL OpSetUAC(op_handle handle, int enable, int *ret) {
+    out_int(ret, 0);
+    return call_ret(handle, [&](op::Op &op, long *r) {
+        op.SetUAC(enable, r);
+        out_int(ret, *r);
+    });
+}
+
+int OP_CALL OpExitOs(op_handle handle, int type, int *ret) {
+    out_int(ret, 0);
+    return call_ret(handle, [&](op::Op &op, long *r) {
+        op.ExitOs(type, r);
+        out_int(ret, *r);
+    });
+}
+
+int OP_CALL OpGetDmCount(op_handle handle, int *ret) {
+    out_int(ret, 0);
+    return call_ret(handle, [&](op::Op &op, long *r) {
+        op.GetDmCount(r);
+        out_int(ret, *r);
+    });
+}
+
+int OP_CALL OpSetExitThread(op_handle handle, int enable, int *ret) {
+    out_int(ret, 0);
+    return call_ret(handle, [&](op::Op &op, long *r) {
+        op.SetExitThread(enable, r);
+        out_int(ret, *r);
+    });
+}
+
+int OP_CALL OpReleaseRef(op_handle handle, int *ret) {
+    out_int(ret, 0);
+    return call_ret(handle, [&](op::Op &op, long *r) {
+        op.ReleaseRef(r);
+        out_int(ret, *r);
+    });
+}
+}
+}
+

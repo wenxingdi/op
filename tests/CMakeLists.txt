@@ -189,6 +189,8 @@ set(OP_TEST_SOURCES
   "ini_api_test.cpp"
   # 批 A（2026-12-10 新增）：RGB2BGR/BGR2RGB 红蓝互换，与 OpHex2RGB 交叉验证 + 反向（非恒等）。
   "color_convert_test.cpp"
+  # 系统信息族（批次 C 2026-12-10）
+  "system_api_test.cpp"
   "crypto_draw_test.cpp"
   "draw_batch_test.cpp"
   # UIA 元素层（批 H 2026-11-23）

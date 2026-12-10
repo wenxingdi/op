@@ -1166,6 +1166,69 @@ OP_C_API const wchar_t *OP_CALL OpInputSyncStatus(op_handle handle);
  * 表现为"录制看得见、回放 STOP 看不见"。仅供测试与排障，业务不应依赖。 */
 OP_C_API const void *OP_CALL OpInputBusIdentity(op_handle handle);
 
+/* ============================ 系统信息（批次 C 2026-12-10）============================
+ * 对齐 dx 的"系统"分类。失败约定：数值类写 -1，字符串类返回空串，别用空串判断"没取到"
+ * 和"取到空"的去区分——真取不到时 *ret 也是 0。
+ * 高危组（ExitOs / SetUAC）会写日志审计；SetUAC 改注册表需重启才生效。 */
+
+/* 是否 64 位系统。*ret=1 是 / 0 否。 */
+OP_C_API int OP_CALL OpIs64Bit(op_handle handle, int *ret);
+/* 系统类型：0=未知 1=Win7 2=Win8 3=Win8.1 4=Win10 5=Win11 100=Server。
+ * 注：Win10 1909 及以上 build 与 Win11 的判定靠 build>=22000。 */
+OP_C_API int OP_CALL OpGetOsType(op_handle handle, int *ret);
+/* 系统 build 号（如 18363）。 */
+OP_C_API int OP_CALL OpGetOsBuildNumber(op_handle handle, int *ret);
+/* CPU 使用率 0~100。内部两次 GetSystemTimes 采样，间隔 200ms，所以本调用至少耗时 200ms。 */
+OP_C_API double OP_CALL OpGetCpuUsage(op_handle handle, int *ret);
+/* 物理内存：总量/可用量（MB），使用率 0~100。*ret=1 成功。 */
+OP_C_API int OP_CALL OpGetMemoryUsage(op_handle handle, int *total_mb, int *avail_mb, int *used_percent, int *ret);
+/* CPU 型号编号。 */
+OP_C_API int OP_CALL OpGetCpuType(op_handle handle, int *ret);
+/* CPU 品牌串。返回调用方需 OpFreeString。 */
+OP_C_API const wchar_t *OP_CALL OpGetCpuBrand(op_handle handle);
+/* 逻辑核数。 */
+OP_C_API int OP_CALL OpGetCpuCount(op_handle handle, int *ret);
+/* 系统盘型号 / 固件版本 / 序列号。取不到返回空串。 */
+OP_C_API const wchar_t *OP_CALL OpGetDiskModel(op_handle handle);
+OP_C_API const wchar_t *OP_CALL OpGetDiskReversion(op_handle handle);
+OP_C_API const wchar_t *OP_CALL OpGetDiskSerial(op_handle handle);
+/* 常用目录：0=当前工作目录 1=模块目录 2=系统目录 3=Windows 目录。 */
+OP_C_API const wchar_t *OP_CALL OpGetDir(op_handle handle, int type);
+/* 系统区域设置（如 "zh-CN"）。 */
+OP_C_API const wchar_t *OP_CALL OpGetLocale(op_handle handle);
+/* 设置进程区域与线程 UI 语言（如 "zh-CN"）。*ret=1 成功。 */
+OP_C_API int OP_CALL OpSetLocale(op_handle handle, const wchar_t *locale, int *ret);
+/* 网络时间，格式 "YYYY-MM-DD HH:MM:SS"。默认走 time.windows.com:123（SNTP）。
+ * 需网络；超时 3 秒后返回空串。 */
+OP_C_API const wchar_t *OP_CALL OpGetNetTime(op_handle handle);
+OP_C_API const wchar_t *OP_CALL OpGetNetTimeByTimeServer(op_handle handle, const wchar_t *time_server);
+/* 电源/屏保：只对**当前线程**生效（SetThreadExecutionState 的语义）。
+ * 所以后台线程调一次救不了主线程的睡眠——在真正跑任务的那个线程上调。
+ * DisablePowerSave / DisableScreenSave / DisableCloseDisplayAndSleep / EnablePowerSave 均 *ret=1 成功。 */
+OP_C_API int OP_CALL OpDisablePowerSave(op_handle handle, int *ret);
+OP_C_API int OP_CALL OpDisableScreenSave(op_handle handle, int *ret);
+OP_C_API int OP_CALL OpDisableCloseDisplayAndSleep(op_handle handle, int *ret);
+OP_C_API int OP_CALL OpEnablePowerSave(op_handle handle, int *ret);
+/* 字体平滑：CheckFontSmooth *ret 1=开 / 0=关 / -1=失败；
+ * CheckFontSmoothType *ret 1=标准 / 2=ClearType / -1=失败；SetFontSmooth enable 非 0 开启。 */
+OP_C_API int OP_CALL OpCheckFontSmooth(op_handle handle, int *ret);
+OP_C_API int OP_CALL OpSetFontSmooth(op_handle handle, int enable, int *ret);
+OP_C_API int OP_CALL OpCheckFontSmoothType(op_handle handle, int *ret);
+/* 本系统是否支持 VT（虚拟终端序列）。*ret=1 支持。 */
+OP_C_API int OP_CALL OpIsSurrpotVt(op_handle handle, int *ret);
+/* 关 UAC：enable 1=关闭（EnableLUA=0）0=开启。写 HKLM 需管理员，*ret=1 已写入但**需重启生效**。 */
+OP_C_API int OP_CALL OpSetUAC(op_handle handle, int enable, int *ret);
+/* 注销/关机/重启/休眠/睡眠：0=注销 1=关机 2=重启 3=休眠 4=睡眠。
+ * ⚠ 高危：调用会真的执行。*ret=1 表示请求已发起（不代表机器已经关掉）。
+ * 休眠/睡眠走 powrprof!SetSuspendState，注销/关机/重启走 ExitWindowsEx（失败会自动提权重试一次）。 */
+OP_C_API int OP_CALL OpExitOs(op_handle handle, int type, int *ret);
+/* 显示器数量。 */
+OP_C_API int OP_CALL OpGetDmCount(op_handle handle, int *ret);
+/* 设置"进程退出线程"标志位（仅存到实例里，OP 不消费）。 */
+OP_C_API int OP_CALL OpSetExitThread(op_handle handle, int enable, int *ret);
+/* 释放内部引用（幂等，不会卸载 DLL）。*ret=1。 */
+OP_C_API int OP_CALL OpReleaseRef(op_handle handle, int *ret);
+
 #ifdef __cplusplus
 }
 #endif

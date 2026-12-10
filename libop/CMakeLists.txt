@@ -344,6 +344,8 @@ set(OP_JSON_SOURCES
 set(OP_CLASS_SOURCES
   "op/OpContext.cpp"
   "op/OpRuntime.cpp"
+  # 系统信息族（批次 C 2026-12-10）：Is64Bit/GetOsType/CPU/内存/磁盘/网络时间/电源/字体平滑…
+  "op/OpSystem.cpp"
   "op/OpProcess.cpp"
   "op/OpFile.cpp"
   "op/OpCrypto.cpp"
