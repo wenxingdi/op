@@ -9,7 +9,7 @@ import subprocess
 MSVC = r"D:\Program Files\Microsoft Visual Studio\2022\Professional\VC\Tools\MSVC\14.44.35207"
 SDK = r"C:\Program Files (x86)\Windows Kits\10"
 SDK_VER = "10.0.26100.0"
-ROOT = r"D:\AutoPro\op-onedll\work-2026-12"
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 BUILD = os.path.join(ROOT, "build", "nmake-x64-Release")
 CMAKE = r"D:\Program Files\Microsoft Visual Studio\2022\Professional\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
 

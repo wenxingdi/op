@@ -2,11 +2,11 @@
 import os
 import subprocess
 
-WT = r"D:\AutoPro\op-onedll\work-2026-12"
+WT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DEPS = os.path.join(WT, "build", "_deps")
 os.makedirs(DEPS, exist_ok=True)
 
-MASTER = r"D:\AutoPro\op-master\op\build\_deps"
+MASTER = os.path.join(os.path.dirname(os.path.dirname(WT)), "op", "build", "_deps")
 LINKS = {
     "BlackBone": os.path.join(MASTER, "BlackBone"),
     "asm_libs": os.path.join(MASTER, "asm_libs"),
@@ -14,8 +14,9 @@ LINKS = {
     "vcpkg": os.path.join(MASTER, "vcpkg"),
     "sqlite_measure": os.path.join(MASTER, "sqlite_measure"),
     "onnxruntime_dl": os.path.join(MASTER, "onnxruntime_dl"),
-    "onnxruntime": r"D:\AutoPro\op-onedll\src\build\_deps\onnxruntime",
-    "ocr_models": r"D:\AutoPro\op-onedll\src\build\_deps\ocr_models",
+    # 这两个原本放在独立 src worktree，已并入本 worktree 的 _deps 下（_xxx_real 目录）
+    "onnxruntime": os.path.join(DEPS, "_onnxruntime_real"),
+    "ocr_models": os.path.join(DEPS, "_ocr_models_real"),
 }
 
 for name, target in LINKS.items():

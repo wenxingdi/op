@@ -3,7 +3,7 @@ import glob, json, os, sys, time
 sys.path.insert(0, r"D:\AutoPro\op-master\op-perf\bindings\python")
 import op as opkg
 
-DLL = r"D:\AutoPro\op-onedll\work-2026-12\build\nmake-x64-Release\libop"
+DLL = r"D:\AutoPro\op-master\onedll\build\nmake-x64-Release\libop"
 IMGS = sorted(glob.glob("workbench/ocr_ab_assets/*.bmp"))[:14]
 CFG = [
     ("default", ""),

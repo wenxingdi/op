@@ -1,4 +1,4 @@
-"""生成 OCR 模型 fp16 版本（op-onedll 单 DLL 版专用）。
+"""生成 OCR 模型 fp16 版本（onedll 单 DLL 版专用）。
 
 背景与决策依据见 docs/单DLL_fp16_决策报告.md：
   - fp32 → fp16 权重，keep_io_types=True 保证图 I/O 仍为 fp32，调用侧零改动；
@@ -20,8 +20,8 @@ import onnx
 from onnx import TensorProto
 from onnxconverter_common import float16
 
-SRC = r"D:\AutoPro\op-onedll\work-2026-12\build\_deps\ocr_models\v6_fp32_backup"
-DST = r"D:\AutoPro\op-onedll\work-2026-12\build\_deps\ocr_models_fp16"
+SRC = r"D:\AutoPro\op-master\onedll\build\_deps\ocr_models\v6_fp32_backup"
+DST = r"D:\AutoPro\op-master\onedll\build\_deps\ocr_models_fp16"
 
 MODELS = [
     ("PP-OCRv6_small_det.onnx", "det"),

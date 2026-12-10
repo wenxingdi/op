@@ -1,4 +1,4 @@
-"""OCR 模型 INT8 动态量化（op-onedll 体积压缩实验）。
+"""OCR 模型 INT8 动态量化（onedll 体积压缩实验）。
 
 ## 为什么试 INT8
 
@@ -33,8 +33,8 @@ import sys
 
 from onnxruntime.quantization import QuantType, quantize_dynamic
 
-SRC = r"D:\AutoPro\op-onedll\work-2026-12\build\_deps\ocr_models\v6_fp32_backup"
-DST = r"D:\AutoPro\op-onedll\work-2026-12\build\_deps\ocr_models_int8"
+SRC = r"D:\AutoPro\op-master\onedll\build\_deps\ocr_models\v6_fp32_backup"
+DST = r"D:\AutoPro\op-master\onedll\build\_deps\ocr_models_int8"
 
 TARGETS = ["PP-OCRv6_small_det.onnx", "PP-OCRv6_small_rec.onnx"]
 

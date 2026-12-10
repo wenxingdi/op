@@ -1,4 +1,4 @@
-"""构建 op-onedll 单 DLL 版本（静态 ORT + fp16 模型）。
+"""构建 onedll 单 DLL 版本（静态 ORT + fp16 模型）。
 
 用法：
     python scripts/build/_build_onedll.py [target ...]
@@ -11,7 +11,7 @@ import sys
 MSVC = r"D:\Program Files\Microsoft Visual Studio\2022\Professional\VC\Tools\MSVC\14.44.35207"
 SDK = r"C:\Program Files (x86)\Windows Kits\10"
 V = "10.0.26100.0"
-ROOT = r"D:\AutoPro\op-onedll\work-2026-12"
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 B = os.path.join(ROOT, "build", "nmake-x64-Release")
 
 env = dict(os.environ)

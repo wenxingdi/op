@@ -20,7 +20,7 @@ import op as opkg  # noqa: E402
 IMGS = sorted(glob.glob("workbench/ocr_ab_assets/*.bmp"))
 DLLS = {
     "fp32": r"D:\AutoPro\op-master\op-perf\build\nmake-x64-Release\libop",
-    "int8": r"D:\AutoPro\op-onedll\work-2026-12\build\nmake-x64-Release\libop",
+    "int8": r"D:\AutoPro\op-master\onedll\build\nmake-x64-Release\libop",
 }
 REPEAT = 3
 
