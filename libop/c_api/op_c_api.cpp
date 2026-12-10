@@ -2513,6 +2513,121 @@ int OP_CALL OpGetMemHandleCacheMisses(op_handle handle) {
     return call_ret(handle, [](op::Op &op, long *ret) { op.GetMemHandleCacheMisses(ret); });
 }
 
+// ================== 批次 E（2026-12-10）：内存类型化搜索 4 + 进程管理侧 5 ==================
+// 这批接口直接落在 op::ProcessMemory 上（不是 op::Op 的方法）：op::Op 的声明在
+// include/libop.h 里，那个头一改就得重跑 SWIG 4.4.1 重生成绑定，属批外事故。
+// ProcessMemory 是 libop 内部类（memory/ProcessMemory.h 不参与 SWIG），加成员没有连带成本。
+
+namespace {
+// 返回字符串的内存类接口：与 call_memory 同口径（解析 hwnd + 异常兜底 + ProcessMemory 局部实例），
+// 只是结果写进 handle->string_result 再交出指针（call_string 的签名只收 op::Op，套不上）。
+template <typename Func>
+const wchar_t *call_memory_string(op_handle handle, intptr_t hwnd, Func &&func) {
+    if (!handle)
+        return L"";
+    try {
+        ProcessMemory mem;
+        const LONG_PTR target = resolve_memory_hwnd(handle, hwnd);
+        handle->string_result =
+            std::forward<Func>(func)(mem, reinterpret_cast<HWND>(target));
+        return handle->string_result.c_str();
+    } catch (const std::exception &e) {
+        setlog("op_c_api: exception escaped to C boundary in call_memory_string: %s", e.what());
+        handle->string_result.clear();
+        return handle->string_result.c_str();
+    } catch (...) {
+        setlog("op_c_api: unknown exception escaped to C boundary in call_memory_string");
+        handle->string_result.clear();
+        return handle->string_result.c_str();
+    }
+}
+
+// 释放类接口（返回 1/0）：与 call_memory 完全同义，这里只所以单独写一个是让
+// 上面两个模板都在同一个匿名命名空间里声明，读代码时不必往回翻 6000 行。
+template <typename Func>
+int call_memory_int(op_handle handle, intptr_t hwnd, Func &&func) {
+    return call_memory(handle, hwnd, [&](ProcessMemory &mem, HWND target) {
+        return std::forward<Func>(func)(mem, target) != 0;
+    });
+}
+} // namespace
+
+extern "C" {
+
+const wchar_t *OP_CALL OpFindInt(op_handle handle, intptr_t hwnd, const wchar_t *addr_range, int type, long long value,
+                                 int step, int count) {
+    return call_memory_string(handle, hwnd, [&](ProcessMemory &mem, HWND target) {
+        return mem.FindInt(target, safe_text(addr_range), type, static_cast<int64_t>(value), step, count);
+    });
+}
+
+const wchar_t *OP_CALL OpFindFloat(op_handle handle, intptr_t hwnd, const wchar_t *addr_range, double value, int step,
+                                   int count) {
+    return call_memory_string(handle, hwnd, [&](ProcessMemory &mem, HWND target) {
+        return mem.FindFloat(target, safe_text(addr_range), static_cast<float>(value), step, count);
+    });
+}
+
+const wchar_t *OP_CALL OpFindDouble(op_handle handle, intptr_t hwnd, const wchar_t *addr_range, double value, int step,
+                                    int count) {
+    return call_memory_string(handle, hwnd, [&](ProcessMemory &mem, HWND target) {
+        return mem.FindDouble(target, safe_text(addr_range), value, step, count);
+    });
+}
+
+const wchar_t *OP_CALL OpFindString(op_handle handle, intptr_t hwnd, const wchar_t *addr_range, const wchar_t *value,
+                                    int type, int step, int count) {
+    return call_memory_string(handle, hwnd, [&](ProcessMemory &mem, HWND target) {
+        return mem.FindString(target, safe_text(addr_range), safe_text(value), type, step, count);
+    });
+}
+
+const wchar_t *OP_CALL OpVirtualQueryEx(op_handle handle, intptr_t hwnd, const wchar_t *address) {
+    return call_memory_string(handle, hwnd, [&](ProcessMemory &mem, HWND target) {
+        return mem.QueryVirtualRegion(target, safe_text(address));
+    });
+}
+
+int OP_CALL OpFreeProcessMemory(op_handle handle, intptr_t hwnd, const wchar_t *address, long size, int free_type) {
+    return call_memory_int(handle, hwnd, [&](ProcessMemory &mem, HWND target) {
+        return mem.FreeRemoteMemory(target, safe_text(address), static_cast<size_t>(size < 0 ? 0 : size), free_type);
+    });
+}
+
+const wchar_t *OP_CALL OpGetRemoteApiAddress(op_handle handle, intptr_t hwnd, const wchar_t *module,
+                                             const wchar_t *api) {
+    return call_memory_string(handle, hwnd, [&](ProcessMemory &mem, HWND target) {
+        return mem.RemoteModuleExportAddr(target, safe_text(module), _ws2string(safe_text(api)));
+    });
+}
+
+const wchar_t *OP_CALL OpGetCommandLine(op_handle handle, intptr_t hwnd) {
+    return call_memory_string(handle, hwnd, [](ProcessMemory &mem, HWND target) { return mem.QueryCommandLine(target); });
+}
+
+int OP_CALL OpOpenProcess(op_handle handle, intptr_t hwnd, int *pid) {
+    out_int(pid, 0);
+    if (!handle)
+        return 0;
+    try {
+        ProcessMemory mem;
+        const LONG_PTR target = resolve_memory_hwnd(handle, hwnd);
+        long got_pid = 0;
+        const long ok = mem.CanOpenProcessReadWrite(reinterpret_cast<HWND>(target), &got_pid);
+        out_int(pid, got_pid);
+        return static_cast<int>(ok);
+    } catch (const std::exception &e) {
+        setlog("op_c_api: exception escaped to C boundary in OpOpenProcess: %s", e.what());
+        return 0;
+    } catch (...) {
+        setlog("op_c_api: unknown exception escaped to C boundary in OpOpenProcess");
+        return 0;
+    }
+}
+
+} // extern "C"
+// ================================ 批次 E 结束 ================================
+
 const wchar_t *OP_CALL OpFindColorBlockExS(op_handle handle, int x1, int y1, int x2, int y2, const wchar_t *color,
                                            double sim, int count, int height, int width, int mode) {
     return call_string(handle, [&](op::Op &op, std::wstring &ret) {

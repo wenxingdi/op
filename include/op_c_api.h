@@ -1350,6 +1350,57 @@ OP_C_API int OP_CALL OpSetExitThread(op_handle handle, int enable, int *ret);
 /* 释放引用（C API 侧无引用计数模型，当前为空操作，不影响实例生命周期）。*ret=1。 */
 OP_C_API int OP_CALL OpReleaseRef(op_handle handle, int *ret);
 
+/* ================= 批次 E（2026-12-10）：内存类型化搜索 4 + 进程管理侧 5 ================= */
+/* 类型化搜索：把值序列化成小端特征码（大写十六进制、无分隔符）后走与 OpFindDataEx 完全相同的
+ * 扫描器 —— 分块、跨块漏检、区域保护判定、range 表达式全部一致，因此 **step/count/返回值
+ * 语义与 OpFindDataEx 逐字相同**：
+ *   addr_range —— "start-end" 十六进制范围；传 NULL/空串 = 全部已提交可读区。
+ *   step       —— 步长，<=0 视为 1。
+ *   count      —— 命中上限，<=0 用默认 1024。
+ *   返回       —— "addr|addr|..." 大写十六进制；未命中或参数非法返回空串。
+ * hwnd=0 表示本进程（与其它 Op* 内存接口一致，而不是"当前绑定窗口"）。
+ * 整数 type 口径同 OpReadInt：0=i32 1=i16 2=i8 3=i64 4=u32 5=u16 6=u8；越界返回空串并写日志。
+ * 负数按二进制补码截断：OpFindInt(..., 0, -1, ...) 搜的是 "FFFFFFFF"。 */
+OP_C_API const wchar_t *OP_CALL OpFindInt(op_handle handle, intptr_t hwnd, const wchar_t *addr_range, int type,
+                                         long long value, int step, int count);
+/* float 按 IEEE-754 位模式搜（1.0f → "0000803F"）；注意 C API 只能收 double，
+ * 内部强转成 float 后再取位模式，因此 "恰好等于某个 float 的 double" 才会命中。 */
+OP_C_API const wchar_t *OP_CALL OpFindFloat(op_handle handle, intptr_t hwnd, const wchar_t *addr_range, double value,
+                                           int step, int count);
+OP_C_API const wchar_t *OP_CALL OpFindDouble(op_handle handle, intptr_t hwnd, const wchar_t *addr_range, double value,
+                                            int step, int count);
+/* 字符串搜索：type 0=ANSI/GBK（本机代码页） 1=UTF-16LE 2=UTF-8；特征码**含结尾 0**。
+ * 空串直接返回空串并写日志（空特征码会退化成"匹配一切"）。
+ * 上限：特征码受搜素器 256 字节上限约束 → UTF-16 最多 127 字符、UTF-8/ANSI 最多 255 字节。 */
+OP_C_API const wchar_t *OP_CALL OpFindString(op_handle handle, intptr_t hwnd, const wchar_t *addr_range,
+                                            const wchar_t *value, int type, int step, int count);
+
+/* 查询地址所在虚拟内存区域（对应 Win32 VirtualQueryEx），返回 JSON：
+ * {"ok":1,"base":"HEX","size":n,"state":n,"protect":n,"type":n}，失败 {"ok":0}。
+ * address 支持 <module.dll> / [addr+offset] 表达式（与其它内存接口同口径）。 */
+OP_C_API const wchar_t *OP_CALL OpVirtualQueryEx(op_handle handle, intptr_t hwnd, const wchar_t *address);
+/* 释放内存（对应 VirtualFreeEx）。free_type 传 0 用 MEM_RELEASE 口径，此时 size 强制为 0
+ * （MEM_RELEASE 要求 dwSize==0，传非 0 会被系统拒绝）；要 MEM_DECOMMIT 请显式传 0x4000。
+ * 返回 1=成功 0=失败。hwnd=0 作用在本进程内存上 —— 传错地址会真的解映射，测试请只用自建缓冲。 */
+OP_C_API int OP_CALL OpFreeProcessMemory(op_handle handle, intptr_t hwnd, const wchar_t *address, long size,
+                                        int free_type);
+/* 目标进程某模块导出函数的地址（大写十六进制串）。module 形如 "kernel32.dll"/"user32"，
+ * api 是 PE 导出表的裸名（"GetProcAddress"，不带 @序号）。hwnd=0 为本进程。
+ * 取不到（模块未加载/无此导出/目标进程不可读）返回空串并写日志。 */
+OP_C_API const wchar_t *OP_CALL OpGetRemoteApiAddress(op_handle handle, intptr_t hwnd, const wchar_t *module,
+                                                     const wchar_t *api);
+/* 目标进程命令行（含 exe 路径与参数）；hwnd=0 返回本进程命令行。
+ * 远程走 NtQueryInformationProcess(ProcessCommandLineInformation)，失败退到 PEB 手动解析；
+ * 两条都失败返回空串（调用方不能把空串当成"没有命令行"这个确定结论）。 */
+OP_C_API const wchar_t *OP_CALL OpGetCommandLine(op_handle handle, intptr_t hwnd);
+
+/* ⚠ 与 dx 的 OpenProcess **语义不同**：本接口不返回也不保留任何进程句柄（调用方拿不到、
+ * 也不会被缓存），只回答"能不能以 PROCESS_VM_READ|PROCESS_VM_WRITE|PROCESS_VM_OPERATION 打开"，
+ * 返回 1=能 0=不能，目标 pid 经出参带回（失败置 0）。hwnd=0 即本进程（恒 1）。
+ * 需要真正的句柄请走 C++ 侧 blackbone::Process::Attach。 */
+OP_C_API int OP_CALL OpOpenProcess(op_handle handle, intptr_t hwnd, int *pid);
+/* ========================= 批次 E 结束 ========================= */
+
 #ifdef __cplusplus
 }
 #endif

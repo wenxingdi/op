@@ -212,6 +212,10 @@ set(OP_TEST_SOURCES
   "input_timeline_bus_test.cpp"
   # P2 第二十二批（2026-10-15）：内存三件套 + 模块列表，全部走本进程闭环。
   "memory_ext_test.cpp"
+  # 批次 E（2026-12-10）：内存类型化搜索（FindInt/Float/Double/String）+ 进程管理侧
+  # （VirtualQueryEx/FreeProcessMemory/RemoteApiAddress/CommandLine/OpenProcess）。
+  # 搜索类断言全部"种进自建 VirtualAlloc 页 + 命中地址精确相等 + 改值必须搜不到"。
+  "memory_typo_test.cpp"
   # P2 第二十三批（2026-10-15）：图像变换 OpCvRotate/OpCvFlip，非对称小图四角像素级断言。
   "cv_transform_test.cpp"
   # P2 第二十四批（2026-10-16）：卡屏检测 OpIsDisplayDead，动画窗口建在工作线程泵消息。
@@ -308,6 +312,10 @@ set(OP_TEST_SOURCES
   # InputEvent.cpp 的 JSONL 解析走 json/JsonValue（录制文件可能被人工编辑，容忍空格/
   # 字段顺序比手写解析更实际），所以 JsonValue.cpp 也要编进来。
   "../libop/json/JsonValue.cpp"
+  # 批次 E（2026-12-10）：类型化搜索的特征码序列化是纯函数（PatternInt/PatternFloat/
+  # PatternDouble/PatternString），要对着精确十六进制期望值单测。op_com 只导出 op.def
+  # 里的符号，OpMemoryEx.cpp 又只有 <string>/<Windows.h> 依赖，因此直接编入本目标。
+  "../libop/memory/OpMemoryEx.cpp"
   # 交换链格式白名单是纯函数（GetImageBufferFormat / CopyImageData），但 op_com 是 SHARED
   # 且只导出 op.def 里的符号，测试链接不到 -> 与 OpenCv 测试同一做法：直接编入本目标。
   "../libop/hook/DxCaptureCommon.cpp"

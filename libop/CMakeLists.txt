@@ -333,6 +333,9 @@ endif()
 set(OP_MEMORY_SOURCES
   "memory/DiaGuids.cpp"
   "memory/ProcessMemory.cpp"
+  # 批次 E（2026-12-10）：类型化搜索的纯函数序列化层（PatternInt/Float/Double/String）。
+  # 只依赖 <string>/<Windows.h>，同一份源码也被 op_test 直接编入以便单测十六进制期望值。
+  "memory/OpMemoryEx.cpp"
 )
 
 set(OP_IPC_SOURCES

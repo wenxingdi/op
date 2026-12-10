@@ -1,5 +1,7 @@
 #include "ProcessMemory.h"
 
+#include "OpMemoryEx.h"
+
 #include "../base/JsonUtils.h"
 
 #include <Windows.h>
@@ -873,7 +875,11 @@ wstring ProcessMemory::FindData(HWND hwnd, const wstring &range, const wstring &
     size_t chunk_cap = kChunk;
     if (range_end - range_begin < kChunk)
         chunk_cap = static_cast<size_t>(range_end - range_begin) + 1;
-    vector<uchar> chunk(chunk_cap);
+    // +kMaxPattern：下面为避免跨块漏检会多读 m-1 字节（m=特征码长度，最大 kMaxPattern），
+    // 缓冲区必须留出这段重叠余量。原来只分配 chunk_cap，在**搜索范围小于 16MB 且特征码
+    // 长度大于 1** 时会写越界（ReadProcessMemory 把 m-1 字节写到堆尾之外）——
+    // 类型化搜索的用例几乎全是"小范围 + 4/8 字节特征码"，正好踩中，故一并修掉。
+    vector<uchar> chunk(chunk_cap + kMaxPattern);
     uintptr_t addr = range_begin;
     while (addr <= range_end && hits.size() < max_hits) {
         MEMORY_BASIC_INFORMATION mbi{};
@@ -1047,6 +1053,281 @@ std::wstring ProcessMemory::VirtualAllocEx(HWND hwnd, const wstring &address, si
     if (!out)
         return L"";
     return toUpperHex(reinterpret_cast<uintptr_t>(out));
+}
+
+// ============================ 批次 E（2026-12-10） ============================
+// 内存类型化搜索 4 + 进程管理侧 5。
+// 类型化搜索**不另写扫描器**：把值序列化成小端特征码后复用 FindData，
+// 这样分块/跨块漏检/分页保护/rang 解析全部沿用已验证的实现。
+
+// 目标进程句柄：hwnd=0 用本进程伪句柄，否则用 prepare_process 附上的句柄。
+// 与 process_handle_of 同义，但显式接受空指针：hwnd=0 时 _active_proc 就是 nullptr，
+// 调用点若写 process_handle_of(*this, _hwnd, *_active_proc) 是在**解引用空指针**（UB），
+// 只是那个三目分支恰好不求值参数才没崩。新代码不再沿用这个隐患。
+static HANDLE mem_target_handle(HWND hwnd, blackbone::Process *proc) {
+    return (hwnd && proc) ? proc->core().handle() : ::GetCurrentProcess();
+}
+
+// RTL_USER_PROCESS_PARAMETERS 的前缀（声明到 CommandLine 为止）。
+// BlackBone 没有这个结构体，但按自然对齐布局 CommandLine 的偏移是固定的；
+// 用 offsetof + static_assert 把它钉死，比在代码里硬编码 0x70 / 0x40 更抗"改一行悄悄错位"。
+struct RtlUserProcessParametersPrefix {
+    ULONG MaximumLength;
+    ULONG Length;
+    ULONG Flags;
+    ULONG DebugFlags;
+    PVOID ConsoleHandle;
+    ULONG ConsoleFlags;
+    PVOID StandardInput;
+    PVOID StandardOutput;
+    PVOID StandardError;
+    UNICODE_STRING CurrentDirectoryDosPath;
+    PVOID CurrentDirectoryHandle;
+    UNICODE_STRING DllPath;
+    UNICODE_STRING ImagePathName;
+    UNICODE_STRING CommandLine;
+};
+static_assert(offsetof(RtlUserProcessParametersPrefix, CommandLine) == (_WIN64 ? 0x70u : 0x40u),
+              "RTL_USER_PROCESS_PARAMETERS.CommandLine 偏移不符，命令行读取会错位");
+
+// ProcessCommandLineInformation（未在 winternl.h 公开的 PROCESSINFOCLASS 值，ntdll 稳定支持）。
+static const ULONG kProcessCommandLineInformation = 60;
+
+typedef LONG(NTAPI *NtQueryInformationProcessFn)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+
+// 远程命令行主路径：NtQueryInformationProcess(ProcessCommandLineInformation)。
+// 返回的 UNICODE_STRING.Buffer 有两种语义（随系统版本/是否同 bitness 而异）：
+//   (a) 内核就地填在**调用方**缓冲区里      —— Buffer 落在 buf 内部
+//   (b) 指向**目标进程**地址空间            —— 需要 ReadProcessMemory
+// 先按地址是否落在自己缓冲区里区分，避免把 (a) 当成远程地址去读（那会读到目标进程
+// 同地址处的无关数据，是"看起来成功、内容是垃圾"的假通过）。
+static std::wstring cmdline_via_ntquery(HANDLE proc) {
+    HMODULE ntdll = ::GetModuleHandleW(L"ntdll.dll");
+    if (!ntdll)
+        return std::wstring();
+    auto fn = reinterpret_cast<NtQueryInformationProcessFn>(
+        reinterpret_cast<void *>(::GetProcAddress(ntdll, "NtQueryInformationProcess")));
+    if (!fn)
+        return std::wstring();
+
+    std::vector<unsigned char> buf(0x1000, 0);
+    ULONG need = 0;
+    LONG status = fn(proc, kProcessCommandLineInformation, buf.data(), static_cast<ULONG>(buf.size()), &need);
+    if (status < 0) {
+        // 缓冲区不够时 ntdll 用 need 带回所需长度；给到 64KB 还不够就放弃（正常命令行远小于此）。
+        if (need == 0 || need > 0x10000)
+            return std::wstring();
+        buf.assign(static_cast<size_t>(need) + 0x100, 0);
+        need = 0;
+        status = fn(proc, kProcessCommandLineInformation, buf.data(), static_cast<ULONG>(buf.size()), &need);
+        if (status < 0)
+            return std::wstring();
+    }
+
+    const UNICODE_STRING *us = reinterpret_cast<const UNICODE_STRING *>(buf.data());
+    if (!us->Buffer || us->Length == 0 || (us->Length % sizeof(wchar_t)) != 0)
+        return std::wstring();
+
+    const size_t chars = us->Length / sizeof(wchar_t);
+    const unsigned char *lo = buf.data();
+    const unsigned char *hi = buf.data() + buf.size();
+    const unsigned char *p = reinterpret_cast<const unsigned char *>(us->Buffer);
+    if (p >= lo && p + us->Length <= hi) // (a) 就地填写
+        return std::wstring(reinterpret_cast<const wchar_t *>(p), chars);
+
+    std::wstring text(chars, L'\0'); // (b) 目标进程地址
+    SIZE_T got = 0;
+    if (!::ReadProcessMemory(proc, us->Buffer, &text[0], us->Length, &got) || got != us->Length)
+        return std::wstring();
+    return text;
+}
+
+std::wstring ProcessMemory::FindInt(HWND hwnd, const wstring &range, long type, int64_t value, long step,
+                                    long max_results) {
+    const std::wstring pattern = memex::PatternInt(value, type);
+    if (pattern.empty()) {
+        setlog(L"FindInt: 非法整数类型 %ld（0=i32 1=i16 2=i8 3=i64 4=u32 5=u16 6=u8）", type);
+        return L"";
+    }
+    return FindData(hwnd, range, pattern, step, max_results);
+}
+
+std::wstring ProcessMemory::FindFloat(HWND hwnd, const wstring &range, float value, long step, long max_results) {
+    const std::wstring pattern = memex::PatternFloat(value);
+    if (pattern.empty()) { // 逻辑上不可能（位模式总是 4 字节），留着防以后改坏
+        setlog(L"FindFloat: 特征码序列化失败");
+        return L"";
+    }
+    return FindData(hwnd, range, pattern, step, max_results);
+}
+
+std::wstring ProcessMemory::FindDouble(HWND hwnd, const wstring &range, double value, long step, long max_results) {
+    const std::wstring pattern = memex::PatternDouble(value);
+    if (pattern.empty()) {
+        setlog(L"FindDouble: 特征码序列化失败");
+        return L"";
+    }
+    return FindData(hwnd, range, pattern, step, max_results);
+}
+
+std::wstring ProcessMemory::FindString(HWND hwnd, const wstring &range, const wstring &value, long type, long step,
+                                       long max_results) {
+    // 空串必须在入口拒绝：PatternString 对空串返回空串，而空特征码到 FindData 会走
+    // "非法特征码"分支返回空串，看上去也"没命中"，但用户意图是"搜空串" ——
+    // 这里显式写日志，避免两种完全不同的原因共用同一个空返回值。
+    if (value.empty()) {
+        setlog(L"FindString: 拒绝空串搜索（空特征码会退化成匹配一切）");
+        return L"";
+    }
+    const std::wstring pattern = memex::PatternString(value, type);
+    if (pattern.empty()) {
+        setlog(L"FindString: 字符串特征码序列化失败（type=%ld 非法或编码为空）", type);
+        return L"";
+    }
+    return FindData(hwnd, range, pattern, step, max_results);
+}
+
+std::wstring ProcessMemory::QueryVirtualRegion(HWND hwnd, const wstring &address) {
+    if (!prepare_process(hwnd))
+        return L"{\"ok\":0}";
+    const size_t addr = str2address(address);
+    if (addr == 0) {
+        setlog(L"QueryVirtualRegion: 非法地址 \"%s\"", address.c_str());
+        return L"{\"ok\":0}";
+    }
+    HANDLE hp = mem_target_handle(_hwnd, _active_proc);
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (::VirtualQueryEx(hp, reinterpret_cast<LPCVOID>(addr), &mbi, sizeof(mbi)) != sizeof(mbi)) {
+        setlog(L"QueryVirtualRegion: VirtualQueryEx 地址 %s 失败，错误 %lu", address.c_str(), ::GetLastError());
+        return L"{\"ok\":0}";
+    }
+    std::wostringstream oss;
+    oss << L"{\"ok\":1,\"base\":\"" << toUpperHex(reinterpret_cast<uintptr_t>(mbi.BaseAddress)) << L"\",\"size\":"
+        << static_cast<unsigned long long>(mbi.RegionSize) << L",\"state\":" << mbi.State << L",\"protect\":"
+        << mbi.Protect << L",\"type\":" << mbi.Type << L"}";
+    return oss.str();
+}
+
+long ProcessMemory::FreeRemoteMemory(HWND hwnd, const wstring &address, size_t size, long free_type) {
+    if (!prepare_process(hwnd))
+        return 0;
+    const size_t addr = str2address(address);
+    if (addr == 0) {
+        setlog(L"FreeRemoteMemory: 非法地址 \"%s\"", address.c_str());
+        return 0;
+    }
+    HANDLE hp = mem_target_handle(_hwnd, _active_proc);
+    DWORD ft = free_type != 0 ? static_cast<DWORD>(free_type) : static_cast<DWORD>(MEM_RELEASE);
+    // MEM_RELEASE 是"整块释放"，系统要求 dwSize 必须为 0；调用方传了 size 也按 0 走，
+    // 否则必然 ERROR_INVALID_PARAMETER（这里纠正比让调用方踩一遍更省事）。
+    if ((ft & MEM_RELEASE) != 0)
+        size = 0;
+    if (!::VirtualFreeEx(hp, reinterpret_cast<LPVOID>(addr), size, ft)) {
+        setlog(L"FreeRemoteMemory: VirtualFreeEx 地址 %s type=0x%lX 失败，错误 %lu", address.c_str(),
+               static_cast<unsigned long>(ft), ::GetLastError());
+        return 0;
+    }
+    return 1;
+}
+
+std::wstring ProcessMemory::RemoteModuleExportAddr(HWND hwnd, const wstring &module, const std::string &api) {
+    if (module.empty() || api.empty()) {
+        setlog(L"RemoteModuleExportAddr: 模块名/函数名不能为空");
+        return L"";
+    }
+    if (!prepare_process(hwnd))
+        return L"";
+
+    if (!_hwnd) {
+        // 本进程直接走 loader：GetModuleHandleW + GetProcAddress，不绕 BlackBone 的 PE 解析。
+        HMODULE mod = ::GetModuleHandleW(module.c_str());
+        if (!mod) {
+            setlog(L"RemoteModuleExportAddr: 本进程未加载模块 \"%s\"", module.c_str());
+            return L"";
+        }
+        FARPROC proc = ::GetProcAddress(mod, api.c_str());
+        if (!proc) {
+            setlog(L"RemoteModuleExportAddr: 模块 \"%s\" 无导出 \"%hs\"", module.c_str(), api.c_str());
+            return L"";
+        }
+        return toUpperHex(reinterpret_cast<uintptr_t>(proc));
+    }
+
+    // 远程：让 BlackBone 解析目标进程的导出表（转发导出会自动追到最终实现）。
+    auto exp = _active_proc->modules().GetExport(module, api.c_str());
+    if (!exp || exp->procAddress == 0) {
+        setlog(L"RemoteModuleExportAddr: 目标进程无模块 \"%s\" 或导出 \"%hs\"", module.c_str(), api.c_str());
+        return L"";
+    }
+    return toUpperHex(static_cast<uintptr_t>(exp->procAddress));
+}
+
+std::wstring ProcessMemory::QueryCommandLine(HWND hwnd) {
+    if (!prepare_process(hwnd))
+        return L"";
+    if (!_hwnd)
+        return std::wstring(::GetCommandLineW()); // 本进程：直接问系统，不绕 PEB
+
+    HANDLE hp = mem_target_handle(_hwnd, _active_proc);
+
+    // 主路径：NtQueryInformationProcess(ProcessCommandLineInformation)
+    std::wstring text = cmdline_via_ntquery(hp);
+    if (!text.empty())
+        return text;
+
+    // 退化路径：自己解析 PEB->ProcessParameters->CommandLine。
+    // 只有主路径失败（老系统 / 被安全软件拦 NtQIP）才会走到这里，日志要能区分。
+    blackbone::_PEB_T<uintptr_t> peb{};
+    if (_active_proc->core().peb(&peb) == 0 || peb.ProcessParameters == 0) {
+        setlog(L"QueryCommandLine: NtQueryInformationProcess 与 PEB 两条路径均失败");
+        return L"";
+    }
+    RtlUserProcessParametersPrefix params{};
+    if (!mem_read(&params, static_cast<size_t>(peb.ProcessParameters), sizeof(params))) {
+        setlog(L"QueryCommandLine: 读取 RTL_USER_PROCESS_PARAMETERS 失败");
+        return L"";
+    }
+    const UNICODE_STRING &us = params.CommandLine;
+    if (!us.Buffer || us.Length == 0 || (us.Length % sizeof(wchar_t)) != 0) {
+        setlog(L"QueryCommandLine: PEB 里的 CommandLine 为空");
+        return L"";
+    }
+    text.assign(us.Length / sizeof(wchar_t), L'\0');
+    if (!mem_read(&text[0], reinterpret_cast<size_t>(us.Buffer), us.Length)) {
+        setlog(L"QueryCommandLine: 读取命令行字符串失败");
+        return L"";
+    }
+    return text;
+}
+
+long ProcessMemory::CanOpenProcessReadWrite(HWND hwnd, long *pid) {
+    if (pid)
+        *pid = 0;
+    DWORD target_pid = 0;
+    if (!hwnd) {
+        target_pid = ::GetCurrentProcessId(); // 本进程：不开句柄也必然成功
+    } else {
+        if (!::IsWindow(hwnd)) {
+            setlog(L"CanOpenProcessReadWrite: 无效窗口句柄 %p", hwnd);
+            return 0;
+        }
+        ::GetWindowThreadProcessId(hwnd, &target_pid);
+        if (target_pid == 0) {
+            setlog(L"CanOpenProcessReadWrite: 窗口 %p 取不到 pid", hwnd);
+            return 0;
+        }
+    }
+    if (pid)
+        *pid = static_cast<long>(target_pid);
+
+    // 只做"能不能开"的探针，句柄立即关掉：本接口不向调用方交付任何 HANDLE。
+    HANDLE hp = ::OpenProcess(PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION, FALSE, target_pid);
+    if (!hp) {
+        setlog(L"CanOpenProcessReadWrite: OpenProcess pid=%lu 失败，错误 %lu", target_pid, ::GetLastError());
+        return 0;
+    }
+    ::CloseHandle(hp);
+    return 1;
 }
 
 } // namespace op

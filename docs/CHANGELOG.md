@@ -3,6 +3,53 @@
 > 基线：上游 0.4.8.3（6d6b285，2026-07-07）。以下为本仓库自有迭代记录。
 > 位置：`docs/CHANGELOG.md`（已纳入版本库，每次 fix/feat 提交后追加）；`doc2/CHANGELOG.md` 为历史副本（doc2/ 在 .gitignore）。
 
+### 2026-12-11 第八十一批（feat：批E 内存类型化搜索 4 + 进程管理侧 5，顺手修掉 FindData 的堆写越界）
+
+**为什么做**：dx 的 12-memory 分类里，用户拿到的找值接口是按类型（整数/浮点/字符串）给的，OP 只有
+`FindDataEx` 的十六进制特征码；进程侧还缺「查某地址属于哪个内存区」「释放远程内存」「取远程 API 地址」
+「取命令行」。本批把这两块补齐，并且**不新写扫描器**——类型化搜索只是把值序列化成小端特征码后
+复用已验证的 `FindData`，分块、跨块漏检、区域保护、range 表达式全部沿用同一套逻辑，语义天然一致。
+
+**一、9 个新导出（全部裸名，`extern "C"` 块内）**
+
+| 导出 | 说明 |
+|---|---|
+| `OpFindInt(h, hwnd, range, type, value, step, count)` | type 口径同 `OpReadInt`：0=i32 1=i16 2=i8 3=i64 4=u32 5=u16 6=u8；负数走补码 |
+| `OpFindFloat` / `OpFindDouble` | 按 IEEE-754 **精确位模式**搜（不做 epsilon 容差） |
+| `OpFindString(h, hwnd, range, value, type, step, count)` | type 0=ANSI/GBK 1=UTF-16LE 2=UTF-8；**特征码含结尾 0**，空串直接返回空（不退化成"匹配一切"） |
+| `OpVirtualQueryEx` | JSON `{"ok":1,"base","size","state","protect","type"}` |
+| `OpFreeProcessMemory` | `VirtualFreeEx`；`free_type=0` 走 `MEM_RELEASE` 且 size 强制 0 |
+| `OpGetRemoteApiAddress` | 目标模块导出地址（大写 hex） |
+| `OpGetCommandLine` | 目标进程命令行（`NtQueryInformationProcess` → PEB 兜底） |
+| `OpOpenProcess` | **不返回裸句柄**（会与既有句柄缓存冲突且必泄漏）：只回答"能否以读写权限打开"，pid 走 out |
+
+step/count/返回串语义与 `OpFindDataEx` 逐字相同（step<=0→1，count<=0→1024）。
+
+**二、顺手修掉一个既有堆写越界（重要）**
+`libop/memory/ProcessMemory.cpp` 的 `FindData` 为「跨块防漏检」会多读 `m-1` 字节（m=特征码长度），
+但缓冲区只按 `chunk_cap` 分配 → **搜索范围 < 16MB 且特征码 > 1 字节时 `ReadProcessMemory` 直接写到堆尾之外**。
+改成 `vector<uchar> chunk(chunk_cap + kMaxPattern)` 并写明理由。类型化搜索的用例全是「小范围 + 4/8 字节
+特征码」，正好踩中这条既有裂缝——不修就是拿堆损坏换功能。
+
+**三、验证**
+- 构建 exit 0；`dumpbin -exports` 9 个名字全裸名（`OpFindInt` / `OpFindString` / `OpVirtualQueryEx` …）。
+- `MemoryTypoTest` **19 条全 PASS**；连 `MemoryReadWriteTest.*` 一起跑 31/31 PASS。
+- 用例设计：全部打到自建 `VirtualAlloc` 页，**按地址范围**判定命中落在页内；反向断言（改特征值/改类型
+  → 必须 0 命中）；UTF-16 专门验「必须带结尾 0，否则 `AB` 会误命中 `ABC`」。
+- 三处变异自查（改坏→必须红→还原回绿）：小端改大端（4 红）、去掉 UTF-16 结尾 0（2 红）、无视 count 上限（1 红）。
+- 全量回归 899 tests / 879 PASSED / 1 FAILED（已知 `AudioTest.RealSessionReadWriteRoundTrip` 无音频设备）+ 19 SKIPPED。
+
+**四、已知边界**
+- `OpGetRemoteApiAddress` / `OpGetCommandLine` / `OpOpenProcess` 的**远程**分支没有受控子进程载体，
+  只验到本进程路径全通（`RemoteApiAddressMatchesLocalGetProcAddress` 与本地 `GetProcAddress` 逐位相等）
+  + null/非法参数 fail-closed。远程端到端要另开批（起一个 notepad 载体）。
+- `OpFindString` 受底座 `kMaxPattern=256` 约束 → UTF-16 最多 127 字符、UTF-8/ANSI 最多 255 字节。
+- Float/Double 是精确位模式匹配，需要容差的场合得另加 API。
+- `tests/c_api_null_handle_test.cpp` 是生成件且已落后于 `op_c_api.h`（生成器能解析出 530 条声明），
+  本批**没有**重跑生成器（会连带改动其它批次的覆盖口径），改用 `BatchENullHandleContractFailsClosed` 覆盖这 9 个导出。
+- 一次全量跑里出现过一次 `0xC0000374` 堆损坏（死在 `WindowStateTest`，新代码尚未执行），未复现，
+  且 `WindowStateTest.*` 单跑 18/18 PASS，暂记为待观察项。
+
 ### 2026-12-10 第八十批（feat：批D-2 句柄池打通 Python —— numpy 零拷贝桥 + 12 个句柄化运算）
 
 **为什么做**：批 D-1 只让 OpenCV 系「能拿句柄」，但句柄在 Python 里没法用——numpy 是 Python 侧

@@ -72,6 +72,39 @@ class ProcessMemory {
     std::wstring VirtualAllocEx(HWND hwnd, const wstring &address, size_t size, uint32_t alloc_type,
                                 uint32_t protect);
 
+    // ---- 批次 E（2026-12-10）：内存类型化搜索 4 + 进程管理侧 5 ----
+    // 类型化搜索：先把值序列化成小端特征码（见 memory/OpMemoryEx.h），再走 FindData
+    // 的同一套扫描器（分块 16MB / step 默认 1 / max_results<=0 用默认上限 1024，
+    // 命中仍受 kMaxPattern=256 字节特征码上限约束 —— UTF-16 字符串因此最多 127 字符）。
+    // 返回 "addr|addr|..." 大写十六进制；type 非法或参数非法返回空串并写日志。
+    // type 整数口径同 ReadInt：0=i32 1=i16 2=i8 3=i64 4=u32 5=u16 6=u8。
+    std::wstring FindInt(HWND hwnd, const wstring &range, long type, int64_t value, long step, long max_results);
+    std::wstring FindFloat(HWND hwnd, const wstring &range, float value, long step, long max_results);
+    std::wstring FindDouble(HWND hwnd, const wstring &range, double value, long step, long max_results);
+    // 字符串搜索：type 0=ANSI/GBK 1=UTF-16LE 2=UTF-8，特征码含结尾 0。
+    // 空串直接拒绝（空特征码会退化成匹配一切），返回空串并写日志。
+    std::wstring FindString(HWND hwnd, const wstring &range, const wstring &value, long type, long step,
+                            long max_results);
+
+    // 虚拟内存信息（对应 Win32 VirtualQueryEx），返回 JSON：
+    // {"ok":1,"base":"HEX","size":n,"state":n,"protect":n,"type":n}；失败 {"ok":0}。
+    std::wstring QueryVirtualRegion(HWND hwnd, const wstring &address);
+    // 释放目标进程内存（对应 VirtualFreeEx）。free_type 传 0 用 MEM_RELEASE 口径，
+    // 此时 size 强制为 0（MEM_RELEASE 要求 dwSize==0，传非 0 会被系统拒绝）。
+    // 返回 1=成功，0=失败。
+    long FreeRemoteMemory(HWND hwnd, const wstring &address, size_t size, long free_type);
+    // 目标进程（hwnd=0 即本进程）某模块导出函数的地址，返回大写十六进制串；失败返回空。
+    // api 名走 PE 导出表的窄字符口径（不带 @ 序号前缀）。
+    std::wstring RemoteModuleExportAddr(HWND hwnd, const wstring &module, const std::string &api);
+    // 目标进程命令行；hwnd=0 返回本进程命令行（GetCommandLineW）。
+    // 远程优先走 NtQueryInformationProcess(ProcessCommandLineInformation)，
+    // 失败退到 PEB.ProcessParameters.CommandLine 手动读，两条都失败返回空串。
+    std::wstring QueryCommandLine(HWND hwnd);
+    // 能否以 PROCESS_VM_READ|WRITE|OPERATION 打开目标窗口所在进程（hwnd=0 即本进程）。
+    // 返回 1/0；pid 经出参带回（失败置 0）。**故意不返回也不保留任何 HANDLE** ——
+    // 与 dx 的 OpenProcess 语义不同，句柄在这里没有任何调用方能安全持有。
+    long CanOpenProcessReadWrite(HWND hwnd, long *pid);
+
   private:
     // 每次读写前准备进程上下文，当前进程场景不用 attach。
     bool prepare_process(HWND hwnd);
