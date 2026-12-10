@@ -469,3 +469,48 @@ TEST_F(SystemInputRecorderHookTest, RecordsToFileThroughBus) {
     EXPECT_NE(std::string::npos, content.find("\"sx\"")) << "落盘的行里应带屏幕坐标";
     EXPECT_NE(std::string::npos, content.find("mouse_move")) << "应至少录到一条移动事件";
 }
+
+// 轮询通道的注入抑制（2026-12-10 追补）。
+//
+// 缺陷：钩子能靠 LLMHF_INJECTED 滤掉注入事件，但**轮询通道只读 GetCursorPos**，
+// 看不到任何标记。于是 capture_injected=0 时，程序挪光标 → 钩子全滤掉 →
+// 轮询把每个位置补一条 —— 用户明明关了注入采集，还是录到一条完整的机器轨迹。
+//
+// 修法与判据：钩子每滤掉一条注入事件就把"轮询静默截止时刻"往后推
+// （Impl::kInjectedQuietMs），轮询在窗口内不补点，且窗口结束后必须等一条
+// **真实**事件重建基准才恢复补点（否则会拿注入后的位置当基准，漏一条尾巴）。
+//
+// 这条用例必须把 poll_interval_ms 开起来 —— 现有
+// InjectedEventsFilteredByDefault 用的是 poll_interval_ms=0，根本不走轮询，
+// 恰好绕开了本缺陷。
+TEST_F(SystemInputRecorderHookTest, PollChannelDoesNotLeakInjectedMovement) {
+    SystemRecordOptions opt;
+    opt.poll_interval_ms = 8;   // 关键：打开轮询补点
+    opt.capture_injected = 0;   // 只录真人
+    long ret = 0;
+    ASSERT_EQ(1, SystemInputRecorder::instance().start(opt, &ret));
+
+    // 注入一串真实位移（每个点都带 LLMHF_INJECTED）。
+    POINT before{};
+    ::GetCursorPos(&before);
+    const int base_x = 200, base_y = 200;
+    for (int i = 0; i < 12; ++i) {
+        ::SetCursorPos(base_x + i * 7, base_y + i * 5);
+        INPUT in{};
+        in.type = INPUT_MOUSE;
+        in.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
+        in.mi.dx = (base_x + i * 7) * 65535 / ::GetSystemMetrics(SM_CXSCREEN);
+        in.mi.dy = (base_y + i * 5) * 65535 / ::GetSystemMetrics(SM_CYSCREEN);
+        ::SendInput(1, &in, sizeof(INPUT));
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+
+    const auto st = SystemInputRecorder::instance().stats();
+    ::SetCursorPos(before.x, before.y);
+
+    EXPECT_GT(st.injected_skipped, 0) << "注入应被钩子识别（否则本用例没测到东西）";
+    // 反向验证：去掉 note_injected_input 的静默续期后，这里实测会拿到 12 条
+    // （轮询把每个注入位置补一条）。因此这里必须为 0。
+    EXPECT_EQ(0, st.events) << "轮询通道把注入轨迹补录进来了 " << st.events << " 条";
+}

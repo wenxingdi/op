@@ -270,13 +270,16 @@ void op::Op::InputRecordSystemEx(long action, const wchar_t *path, const wchar_t
     if (action == 2) { // STATE
         internal::set_result(ret, recorder.running() ? 1L : 0L);
         const auto st = recorder.stats();
-        wchar_t buf[512];
-        swprintf_s(buf, L"{\"ok\":1,\"running\":%d,\"events\":%ld,\"injected_skipped\":%ld,"
-                        L"\"poll_added\":%ld,\"hook_timeouts\":%ld,\"dropped\":%ld,"
-                        L"\"hooks_installed\":%d,\"path\":\"%s\"}",
+        // ⚠ path 必须走 json_escape：Windows 路径里的反斜杠若原样塞进字符串，
+        // 会拼出 "D:\A..." 这种**非法 JSON 转义**，调用方 json.loads 直接抛
+        // Invalid \escape（2026-12-10 实测 Python 侧炸在 STOP 的返回上）。
+        wchar_t head[384];
+        swprintf_s(head, L"{\"ok\":1,\"running\":%d,\"events\":%ld,\"injected_skipped\":%ld,"
+                         L"\"poll_added\":%ld,\"hook_timeouts\":%ld,\"dropped\":%ld,"
+                         L"\"hooks_installed\":%d,\"path\":\"",
                    recorder.running() ? 1 : 0, st.events, st.injected_skipped, st.poll_added,
-                   st.hook_timeouts, st.dropped, st.hooks_installed, recorder.record_path().c_str());
-        retjson = buf;
+                   st.hook_timeouts, st.dropped, st.hooks_installed);
+        retjson = std::wstring(head) + json_escape(recorder.record_path()) + L"\"}";
         return;
     }
 
@@ -299,7 +302,8 @@ void op::Op::InputRecordSystemEx(long action, const wchar_t *path, const wchar_t
         recorder.start(opt, &started);
         retpath = recorder.record_path();
         internal::set_result(ret, started ? 1L : 0L);
-        retjson = started ? L"{\"ok\":1}" : (L"{\"ok\":0,\"error\":\"" + recorder.last_error() + L"\"}");
+        retjson = started ? L"{\"ok\":1}"
+                          : (L"{\"ok\":0,\"error\":\"" + json_escape(recorder.last_error()) + L"\"}");
         return;
     }
 
@@ -307,9 +311,9 @@ void op::Op::InputRecordSystemEx(long action, const wchar_t *path, const wchar_t
         const long captured = recorder.stop();
         retpath = recorder.last_path();
         internal::set_result(ret, captured);
-        wchar_t buf[256];
-        swprintf_s(buf, L"{\"ok\":1,\"events\":%ld,\"path\":\"%s\"}", captured, retpath.c_str());
-        retjson = buf;
+        wchar_t head[192];
+        swprintf_s(head, L"{\"ok\":1,\"events\":%ld,\"path\":\"", captured);
+        retjson = std::wstring(head) + json_escape(retpath) + L"\"}";
         return;
     }
 

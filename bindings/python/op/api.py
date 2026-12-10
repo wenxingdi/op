@@ -840,6 +840,28 @@ class Op:
         value = self._dll.OpInputRecord(self._handle, int(action), path, ctypes.byref(ret))
         return value or "", int(ret.value)
 
+    def input_record_system(self, action: int, path: str = "", opts: str = "") -> tuple[str, int]:
+        """录制**真人操作**（低级钩子，任意窗口里的手工键鼠都能录到）。
+        action 0=START / 1=STOP / 2=STATE。
+        path 为空则自动生成路径；opts 是 JSON，如 {"capture_injected":1,"poll_interval_ms":8}。
+        返回 (JSON, 状态)。STOP 的 JSON 含 events 与 path；START 成功为 {"ok":1}。
+        ⚠ 只录键鼠 VK，不还原 IME 中文（中文请直接 KeyPressStr）。"""
+        ret = ctypes.c_int(0)
+        value = self._dll.OpInputRecordSystemEx(self._handle, int(action), path, opts or None,
+                                                ctypes.byref(ret))
+        return value or "", int(ret.value)
+
+    def set_playback_smooth(self, enable: bool = True) -> bool:
+        """回放轨迹补点开关（Catmull-Rom，默认开）。关掉=逐点照放，用于 1:1 复刻对拍。"""
+        ret = ctypes.c_int(0)
+        if not self._dll.OpSetPlaybackSmooth(self._handle, 1 if enable else 0, ctypes.byref(ret)):
+            return False
+        return bool(ret.value)
+
+    def get_playback_smooth(self) -> bool:
+        """当前补点开关状态。"""
+        return bool(self._dll.OpGetPlaybackSmooth(self._handle))
+
     def input_record_get_path(self) -> str:
         """最近一次录制（或正在录制）的文件路径；没录过返回空串。"""
         return self._call_string("OpInputRecordGetPath")

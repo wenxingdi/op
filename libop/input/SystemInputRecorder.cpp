@@ -62,6 +62,22 @@ struct SystemInputRecorder::Impl {
     std::atomic<long> last_sy{0};
     std::atomic<bool> last_valid{false};
 
+    // 注入活动截止时刻（SteadyClock 刻度）。
+    //
+    // 为什么需要：钩子通道能把注入事件过滤掉（LLMHF_INJECTED），但**轮询通道
+    // 看不到标记** —— 它只读 GetCursorPos。于是 capture_injected=0 时，程序用
+    // SetCursorPos/SendInput 挪光标，钩子全滤掉、轮询却把这些位置一条条补进来，
+    // 表现为"明明关了注入采集，还是录到了一整条轨迹"（2026-12-10 实测 40 条
+    // 全部来自轮询通道）。
+    //
+    // 处理：看到一条**被过滤的**注入事件时，记下"从现在起到 +抑制窗口内不许
+    // 轮询补点"。注入滑动通常是连续一串事件，每次都会续期；真实手操作与注入
+    // 从不同时发生，所以窗口内的真实移动被误抑制的概率极低，而漏进来一整条
+    // 机器轨迹的代价要大得多。
+    std::atomic<long long> injected_quiet_until_ticks{0};
+    // 抑制窗口长度：略大于常见轮询间隔（8ms），能覆盖一串连续注入事件。
+    static constexpr long long kInjectedQuietMs = 40;
+
     // 落盘（可选）。采集器的"录真人"常与"写文件"一起用，所以直接在这里开文件，
     // 钩子线程追加写。与 InputEventBus 的 record_* 是两条独立的录制流。
     FILE *file = nullptr;
@@ -106,6 +122,27 @@ namespace {
 
 SystemInputRecorder::Impl *g_impl = nullptr;
 
+// 两个出口：注入事件续期抑制窗口，真实事件立刻清零（=恢复补点）。
+//
+// 只在轮询循环里判 `now < quiet_until` 是不够的，实测踩了两次：
+//   1) 窗口刚过期时，轮询拿"窗口前的旧位置"当基准，把注入造成的整段位移
+//      当成一次跳跃补一条 → 漏 1 条；
+//   2) 改成窗口内把 last_valid 置 false 后，下一次轮询又把**当前**（仍是
+//      注入后的）位置当基准落盘 → 漏 2 条，相隔 724ms。
+// 所以"基准是否可信"必须由事件本身来重置：只有非注入事件才能重设基准。
+
+inline void note_real_input(SystemInputRecorder::Impl *impl) {
+    if (impl->injected_quiet_until_ticks.load(std::memory_order_relaxed) != 0)
+        impl->injected_quiet_until_ticks.store(0, std::memory_order_relaxed);
+}
+
+inline void note_injected_input(SystemInputRecorder::Impl *impl) {
+    const long long until =
+        std::chrono::duration_cast<std::chrono::milliseconds>(SteadyClock::now().time_since_epoch()).count() +
+        SystemInputRecorder::Impl::kInjectedQuietMs;
+    impl->injected_quiet_until_ticks.store(until, std::memory_order_relaxed);
+}
+
 // 填充屏幕坐标与前台窗口。钩子过程里必须快，这两个 API 都够快（微秒级）。
 void fill_screen_context(InputEvent &ev) {
     POINT pt{};
@@ -123,9 +160,12 @@ LRESULT CALLBACK mouse_proc(int code, WPARAM wparam, LPARAM lparam) {
         if (ms) {
             const bool injected = (ms->flags & LLMHF_INJECTED) != 0;
             if (!injected || impl->options.capture_injected) {
+                note_real_input(impl);
                 shared_system_input_recorder().ingest_mouse(wparam, *ms);
             } else {
                 impl->injected_skipped.fetch_add(1, std::memory_order_relaxed);
+                // 让轮询通道在这串注入事件期间闭嘴（轮询看不到 LLMHF_INJECTED）。
+                note_injected_input(impl);
             }
         }
     }
@@ -138,10 +178,14 @@ LRESULT CALLBACK keyboard_proc(int code, WPARAM wparam, LPARAM lparam) {
         const auto *kb = reinterpret_cast<const KBDLLHOOKSTRUCT *>(lparam);
         if (kb) {
             const bool injected = (kb->flags & LLKHF_INJECTED) != 0;
-            if (!injected || impl->options.capture_injected)
+            if (!injected || impl->options.capture_injected) {
+                note_real_input(impl);
                 shared_system_input_recorder().ingest_key(wparam, *kb);
-            else
+            } else {
                 impl->injected_skipped.fetch_add(1, std::memory_order_relaxed);
+                // 键盘注入同样会顺带改变前台窗口焦点，轮询补点也在窗口内抑制。
+                note_injected_input(impl);
+            }
         }
     }
     return ::CallNextHookEx(g_keyboard_hook, code, wparam, lparam);
@@ -293,6 +337,28 @@ long SystemInputRecorder::start(const SystemRecordOptions &options, long *ret) {
                 POINT cur{};
                 if (!::GetCursorPos(&cur))
                     continue;
+
+                // 注入活动期间不补点：轮询读不到 LLMHF_INJECTED，唯一可靠的判据是
+                // 钩子侧刚刚滤掉过注入事件（见 Impl::injected_quiet_until_ticks）。
+                if (!impl_->options.capture_injected) {
+                    const long long now_ms =
+                        std::chrono::duration_cast<std::chrono::milliseconds>(SteadyClock::now().time_since_epoch())
+                            .count();
+                    if (now_ms < impl_->injected_quiet_until_ticks.load(std::memory_order_relaxed)) {
+                        // 抑制期内不补点，也不更新基准 —— 基准要靠下一条真实事件重建
+                        // （见 note_real_input）。
+                        impl_->last_valid.store(false, std::memory_order_relaxed);
+                        continue;
+                    }
+                    // 抑制刚解除、基准还没被真实事件重建时不补点：当前光标位置正是
+                    // 注入后留下的，补它就是一条机器轨迹的尾巴（实测漏 2 条）。
+                    if (!impl_->last_valid.load(std::memory_order_relaxed)) {
+                        impl_->last_valid.store(true, std::memory_order_relaxed);
+                        impl_->last_sx.store(cur.x, std::memory_order_relaxed);
+                        impl_->last_sy.store(cur.y, std::memory_order_relaxed);
+                        continue;
+                    }
+                }
 
                 // 与**上次记录点**比，而不是与上次轮询点比：钩子已经记过的点
                 // 会更新 last_sx/last_sy，所以这里不会重复补同一个位置。
