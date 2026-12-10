@@ -15,6 +15,17 @@
 // 图像句柄池（批次 D 2026-12-10）：OpCvImread/FromBuffer/Clone/GetInfo/GetData/Release 的实现底座。
 // 头文件自带 <opencv2/core.hpp>，与 op/OpOpenCv.cpp 同口径（OpenCV 已是硬依赖）。
 #include "../opencv/OpCvHandles.h"
+
+// 批次 D-2b 的句柄化运算（cvtColor/threshold/resize/split/merge/adaptiveThreshold/
+// bitwise/distanceTransform/floodFill）全在 imgproc 里，必须显式包含：
+// OpCvHandles.h 只带 core.hpp。
+#include <opencv2/imgproc.hpp>
+// distanceTransform 的 DIST_L1/L2/C 常量在本仓库这份 OpenCV 5.0.0 里由 geometry.hpp 提供
+// （geometry/2d.hpp 的 DistanceTypes；core.hpp/imgproc.hpp 都不带它）。
+// 与 libop/opencv/TemplateMatcher.cpp:24、OpenCvHelpers.cpp:14 同一写法。
+#include <opencv2/geometry.hpp>
+
+#include <vector>
 // 时间轴层：OpInputBusIdentity 需要 InputEventBus 的完整定义（跨模块唯一性诊断）
 #include "input/InputEventBus.h"
 
@@ -4043,6 +4054,589 @@ int OP_CALL OpCvRelease(op_handle handle, op_handle img) {
         return 0;
     } catch (...) {
         setlog("op_c_api: unknown exception in OpCvRelease");
+        return 0;
+    }
+}
+
+/* ---------------------- 图像句柄池运算（批次 D-2b 2026-12-10）---------------------- */
+// 12 个句柄进出接口：输入句柄 + 输出句柄，不再落盘中转。
+//
+// 三条统一契约（本段所有函数共同遵守）：
+// 1) 输入句柄先经 OpCvHandlePool::get() 取 cv::Mat 浅拷贝，空即失败返回 0 并写日志；
+//    get() 的引用计数保证「调用期间即便并发 Release 也不会 UAF」。
+// 2) 输出句柄 out 是调用方已存在的占位句柄：**只在全部运算成功后**才 replace()。
+//    因此任何失败路径上 out 的内容都一字不动 —— 调用方的图不会被写坏（这是 D-2b 的硬要求）。
+// 3) 所有结果都靠局部 cv::Mat 承接、再在末尾一次性写回：中途抛异常时 out 也不会被改。
+//
+// 命名规则：既有文件级同名导出（OpCvToGray/OpCvThreshold/OpCvResize）的句柄版一律 Ex 后缀。
+
+static cv::Mat cv_mat_of(op_handle img) {
+    return opcv::OpCvHandlePool::instance().get(cv_handle_of(img));
+}
+
+// 把结果写回输出句柄；out 无效（0 / 已 Release）返回 false。
+static bool cv_store_out(op_handle out, cv::Mat &&result) {
+    if (!out || result.empty())
+        return false;
+    return opcv::OpCvHandlePool::instance().replace(cv_handle_of(out), std::move(result));
+}
+
+int OP_CALL OpCvImwrite(op_handle handle, op_handle img, const wchar_t *path, int *ret) {
+    out_int(ret, 0);
+    if (!handle || !path)
+        return 0;
+    CallScope scope(handle);
+    try {
+        const cv::Mat mat = cv_mat_of(img);
+        if (mat.empty()) {
+            setlog("op_c_api: OpCvImwrite: invalid image handle");
+            return 0;
+        }
+        if (!opcv::imwriteFromMat(std::wstring(safe_text(path)), mat)) {
+            setlog("op_c_api: OpCvImwrite: failed to encode/write file");
+            return 0;
+        }
+        out_int(ret, 1);
+        return 1;
+    } catch (const std::exception &e) {
+        setlog("op_c_api: exception in OpCvImwrite: %s", e.what());
+        return 0;
+    } catch (...) {
+        setlog("op_c_api: unknown exception in OpCvImwrite");
+        return 0;
+    }
+}
+
+op_handle OP_CALL OpCvImdecode(op_handle handle, const void *data, int len, int flags) {
+    if (!handle || data == nullptr || len <= 0)
+        return nullptr;
+    CallScope scope(handle);
+    try {
+        cv::Mat mat = opcv::imdecodeToMat(data, len, flags);
+        if (mat.empty()) {
+            setlog("op_c_api: OpCvImdecode: decode failed");
+            return nullptr;
+        }
+        const int64_t h = opcv::OpCvHandlePool::instance().insert(std::move(mat));
+        return h > 0 ? cv_handle_wrap(h) : nullptr;
+    } catch (const std::exception &e) {
+        setlog("op_c_api: exception in OpCvImdecode: %s", e.what());
+        return nullptr;
+    } catch (...) {
+        setlog("op_c_api: unknown exception in OpCvImdecode");
+        return nullptr;
+    }
+}
+
+int OP_CALL OpCvToGrayEx(op_handle handle, op_handle img, op_handle out, int *ret) {
+    out_int(ret, 0);
+    if (!handle)
+        return 0;
+    CallScope scope(handle);
+    try {
+        const cv::Mat src = cv_mat_of(img);
+        if (src.empty()) {
+            setlog("op_c_api: OpCvToGrayEx: invalid image handle");
+            return 0;
+        }
+        // 32S 有歧义（OpenCV 的 COLOR_*2GRAY 对 CV_32S 无定义），显式拒绝而不是猜。
+        if (src.depth() == CV_32S) {
+            setlog("op_c_api: OpCvToGrayEx: CV_32S input not supported");
+            return 0;
+        }
+        cv::Mat result;
+        if (src.channels() == 1) {
+            result = src.clone(); // 已是单通道：等价恒等变换，仍给独立副本
+        } else {
+            cv::cvtColor(src, result, cv::COLOR_BGR2GRAY);
+        }
+        if (!cv_store_out(out, std::move(result))) {
+            setlog("op_c_api: OpCvToGrayEx: invalid output handle");
+            return 0;
+        }
+        out_int(ret, 1);
+        return 1;
+    } catch (const std::exception &e) {
+        setlog("op_c_api: exception in OpCvToGrayEx: %s", e.what());
+        return 0;
+    } catch (...) {
+        setlog("op_c_api: unknown exception in OpCvToGrayEx");
+        return 0;
+    }
+}
+
+int OP_CALL OpCvThresholdEx(op_handle handle, op_handle img, op_handle out, double threshold, double max_value,
+                            int type, int *ret) {
+    out_int(ret, 0);
+    if (!handle)
+        return 0;
+    CallScope scope(handle);
+    try {
+        const cv::Mat src = cv_mat_of(img);
+        if (src.empty()) {
+            setlog("op_c_api: OpCvThresholdEx: invalid image handle");
+            return 0;
+        }
+        if (src.channels() != 1) {
+            setlog("op_c_api: OpCvThresholdEx: single-channel image required, got %d channels", src.channels());
+            return 0;
+        }
+        cv::Mat result;
+        cv::threshold(src, result, threshold, max_value, type);
+        if (!cv_store_out(out, std::move(result))) {
+            setlog("op_c_api: OpCvThresholdEx: invalid output handle");
+            return 0;
+        }
+        out_int(ret, 1);
+        return 1;
+    } catch (const std::exception &e) {
+        setlog("op_c_api: exception in OpCvThresholdEx: %s", e.what());
+        return 0;
+    } catch (...) {
+        setlog("op_c_api: unknown exception in OpCvThresholdEx");
+        return 0;
+    }
+}
+
+int OP_CALL OpCvCvtColorEx(op_handle handle, op_handle img, op_handle out, int code, int *ret) {
+    out_int(ret, 0);
+    if (!handle)
+        return 0;
+    CallScope scope(handle);
+    try {
+        const cv::Mat src = cv_mat_of(img);
+        if (src.empty()) {
+            setlog("op_c_api: OpCvCvtColorEx: invalid image handle");
+            return 0;
+        }
+        cv::Mat result;
+        cv::cvtColor(src, result, code);
+        if (!cv_store_out(out, std::move(result))) {
+            setlog("op_c_api: OpCvCvtColorEx: invalid output handle");
+            return 0;
+        }
+        out_int(ret, 1);
+        return 1;
+    } catch (const std::exception &e) {
+        setlog("op_c_api: exception in OpCvCvtColorEx: %s", e.what());
+        return 0;
+    } catch (...) {
+        setlog("op_c_api: unknown exception in OpCvCvtColorEx");
+        return 0;
+    }
+}
+
+int OP_CALL OpCvResizeEx(op_handle handle, op_handle img, op_handle out, int width, int height, int interpolation,
+                         int *ret) {
+    out_int(ret, 0);
+    if (!handle)
+        return 0;
+    CallScope scope(handle);
+    try {
+        const cv::Mat src = cv_mat_of(img);
+        if (src.empty()) {
+            setlog("op_c_api: OpCvResizeEx: invalid image handle");
+            return 0;
+        }
+        if (width <= 0 || height <= 0) {
+            setlog("op_c_api: OpCvResizeEx: invalid target size %dx%d", width, height);
+            return 0;
+        }
+        const int method = (interpolation < 0) ? cv::INTER_LINEAR : interpolation;
+        cv::Mat result;
+        cv::resize(src, result, cv::Size(width, height), 0.0, 0.0, method);
+        if (!cv_store_out(out, std::move(result))) {
+            setlog("op_c_api: OpCvResizeEx: invalid output handle");
+            return 0;
+        }
+        out_int(ret, 1);
+        return 1;
+    } catch (const std::exception &e) {
+        setlog("op_c_api: exception in OpCvResizeEx: %s", e.what());
+        return 0;
+    } catch (...) {
+        setlog("op_c_api: unknown exception in OpCvResizeEx");
+        return 0;
+    }
+}
+
+int OP_CALL OpCvSplit(op_handle handle, op_handle img, op_handle ch1, op_handle ch2, op_handle ch3, op_handle ch4,
+                      int *channels, int *ret) {
+    out_int(channels, 0);
+    out_int(ret, 0);
+    if (!handle)
+        return 0;
+    CallScope scope(handle);
+    try {
+        const cv::Mat src = cv_mat_of(img);
+        if (src.empty()) {
+            setlog("op_c_api: OpCvSplit: invalid image handle");
+            return 0;
+        }
+        const int count = src.channels();
+        if (count < 1 || count > 4) {
+            setlog("op_c_api: OpCvSplit: unsupported channel count %d", count);
+            return 0;
+        }
+        // 先拆到局部，再统一写回：中途失败不会留下「拆了一半」的句柄。
+        std::vector<cv::Mat> parts;
+        cv::split(src, parts);
+        if (static_cast<int>(parts.size()) != count)
+            return 0;
+
+        op_handle targets[4] = {ch1, ch2, ch3, ch4};
+        for (int i = 0; i < count; ++i) {
+            if (!targets[i])
+                continue; // 调用方不关心这一路
+            if (!cv_store_out(targets[i], std::move(parts[i]))) {
+                setlog("op_c_api: OpCvSplit: invalid output handle for channel %d", i + 1);
+                return 0;
+            }
+        }
+        // 输入没有的通道：该路输出句柄**不碰**。若调用方传了多余句柄，它保持原样（仍是
+        // 一个有效句柄），channels 回传实际通道数让调用方自己判断哪几路有效。
+        // 不在这里 release 调用方的句柄 —— 那会毁掉调用方持有的其他图像。
+        out_int(channels, count);
+        out_int(ret, 1);
+        return 1;
+    } catch (const std::exception &e) {
+        setlog("op_c_api: exception in OpCvSplit: %s", e.what());
+        return 0;
+    } catch (...) {
+        setlog("op_c_api: unknown exception in OpCvSplit");
+        return 0;
+    }
+}
+
+int OP_CALL OpCvMerge(op_handle handle, op_handle img1, op_handle img2, op_handle img3, op_handle img4,
+                      op_handle out, int *ret) {
+    out_int(ret, 0);
+    if (!handle)
+        return 0;
+    CallScope scope(handle);
+    try {
+        const op_handle sources[4] = {img1, img2, img3, img4};
+        std::vector<cv::Mat> parts;
+        bool seen_gap = false; // 已经遇到过 0；此时再出现非 0 就是“中间空”，按契约必须失败
+        for (int i = 0; i < 4; ++i) {
+            if (!sources[i]) {
+                seen_gap = true;
+                continue;
+            }
+            if (seen_gap) {
+                // 通道必须连续（img1..imgN）：ch1 + 0 + ch3 这种静默少合并一路的写法是陷阱，
+                // 调用方会以为拿到 3 通道，实际只有 2 通道 —— 宁可明确失败。
+                setlog("op_c_api: OpCvMerge: channels must be contiguous, source %d is set after a gap", i + 1);
+                return 0;
+            }
+            const cv::Mat part = cv_mat_of(sources[i]);
+            if (part.empty()) {
+                setlog("op_c_api: OpCvMerge: invalid image handle for channel %d", i + 1);
+                return 0;
+            }
+            if (part.channels() != 1) {
+                setlog("op_c_api: OpCvMerge: channel %d must be single-channel, got %d", i + 1, part.channels());
+                return 0;
+            }
+            if (!parts.empty() && (part.size() != parts.front().size() || part.depth() != parts.front().depth())) {
+                setlog("op_c_api: OpCvMerge: channel %d size/depth mismatch", i + 1);
+                return 0;
+            }
+            parts.push_back(part);
+        }
+        if (parts.empty()) {
+            setlog("op_c_api: OpCvMerge: no input channel");
+            return 0;
+        }
+        cv::Mat result;
+        if (parts.size() == 1) {
+            result = parts.front().clone();
+        } else {
+            cv::merge(parts, result);
+        }
+        if (!cv_store_out(out, std::move(result))) {
+            setlog("op_c_api: OpCvMerge: invalid output handle");
+            return 0;
+        }
+        out_int(ret, 1);
+        return 1;
+    } catch (const std::exception &e) {
+        setlog("op_c_api: exception in OpCvMerge: %s", e.what());
+        return 0;
+    } catch (...) {
+        setlog("op_c_api: unknown exception in OpCvMerge");
+        return 0;
+    }
+}
+
+int OP_CALL OpCvAdaptiveThreshold(op_handle handle, op_handle img, op_handle out, double max_value, int method,
+                                  int type, int block_size, double c, int *ret) {
+    out_int(ret, 0);
+    if (!handle)
+        return 0;
+    CallScope scope(handle);
+    try {
+        const cv::Mat src = cv_mat_of(img);
+        if (src.empty()) {
+            setlog("op_c_api: OpCvAdaptiveThreshold: invalid image handle");
+            return 0;
+        }
+        if (src.channels() != 1) {
+            setlog("op_c_api: OpCvAdaptiveThreshold: single-channel image required, got %d channels",
+                   src.channels());
+            return 0;
+        }
+        if (src.depth() != CV_8U) {
+            setlog("op_c_api: OpCvAdaptiveThreshold: 8U image required");
+            return 0;
+        }
+        // adaptiveThreshold 对 blockSize 有硬性要求（奇数且 >1），提前判掉比吃 OpenCV 的
+        // CV_Assert 更可控（后者在 Release 下是未定义行为级别的 abort）。
+        if (block_size < 3 || (block_size % 2) == 0) {
+            setlog("op_c_api: OpCvAdaptiveThreshold: block_size must be odd and >= 3, got %d", block_size);
+            return 0;
+        }
+        if (method != cv::ADAPTIVE_THRESH_MEAN_C && method != cv::ADAPTIVE_THRESH_GAUSSIAN_C) {
+            setlog("op_c_api: OpCvAdaptiveThreshold: invalid method %d", method);
+            return 0;
+        }
+        if (type != cv::THRESH_BINARY && type != cv::THRESH_BINARY_INV) {
+            setlog("op_c_api: OpCvAdaptiveThreshold: type must be THRESH_BINARY(0) or THRESH_BINARY_INV(1), got %d",
+                   type);
+            return 0;
+        }
+        cv::Mat result;
+        cv::adaptiveThreshold(src, result, max_value, method, type, block_size, c);
+        if (!cv_store_out(out, std::move(result))) {
+            setlog("op_c_api: OpCvAdaptiveThreshold: invalid output handle");
+            return 0;
+        }
+        out_int(ret, 1);
+        return 1;
+    } catch (const std::exception &e) {
+        setlog("op_c_api: exception in OpCvAdaptiveThreshold: %s", e.what());
+        return 0;
+    } catch (...) {
+        setlog("op_c_api: unknown exception in OpCvAdaptiveThreshold");
+        return 0;
+    }
+}
+
+int OP_CALL OpCvBitwise(op_handle handle, op_handle a, op_handle b, op_handle out, int op, int *ret) {
+    out_int(ret, 0);
+    if (!handle)
+        return 0;
+    CallScope scope(handle);
+    try {
+        const cv::Mat left = cv_mat_of(a);
+        if (left.empty()) {
+            setlog("op_c_api: OpCvBitwise: invalid image handle a");
+            return 0;
+        }
+        if (op < 0 || op > 3) {
+            setlog("op_c_api: OpCvBitwise: invalid op %d (0=AND 1=OR 2=XOR 3=NOT)", op);
+            return 0;
+        }
+        cv::Mat result;
+        if (op == 3) {
+            if (b)
+                setlog("op_c_api: OpCvBitwise: NOT ignores b");
+            cv::bitwise_not(left, result);
+        } else {
+            const cv::Mat right = cv_mat_of(b);
+            if (right.empty()) {
+                setlog("op_c_api: OpCvBitwise: invalid image handle b");
+                return 0;
+            }
+            if (right.size() != left.size() || right.type() != left.type()) {
+                setlog("op_c_api: OpCvBitwise: a and b must share size and type");
+                return 0;
+            }
+            switch (op) {
+            case 0:
+                cv::bitwise_and(left, right, result);
+                break;
+            case 1:
+                cv::bitwise_or(left, right, result);
+                break;
+            default:
+                cv::bitwise_xor(left, right, result);
+                break;
+            }
+        }
+        if (!cv_store_out(out, std::move(result))) {
+            setlog("op_c_api: OpCvBitwise: invalid output handle");
+            return 0;
+        }
+        out_int(ret, 1);
+        return 1;
+    } catch (const std::exception &e) {
+        setlog("op_c_api: exception in OpCvBitwise: %s", e.what());
+        return 0;
+    } catch (...) {
+        setlog("op_c_api: unknown exception in OpCvBitwise");
+        return 0;
+    }
+}
+
+int OP_CALL OpCvDistanceTransform(op_handle handle, op_handle img, op_handle out, int distance_type, int mask_size,
+                                  int *ret) {
+    out_int(ret, 0);
+    if (!handle)
+        return 0;
+    CallScope scope(handle);
+    try {
+        const cv::Mat src = cv_mat_of(img);
+        if (src.empty()) {
+            setlog("op_c_api: OpCvDistanceTransform: invalid image handle");
+            return 0;
+        }
+        if (src.channels() != 1 || src.depth() != CV_8U) {
+            setlog("op_c_api: OpCvDistanceTransform: single-channel 8U image required");
+            return 0;
+        }
+        if (distance_type != cv::DIST_L1 && distance_type != cv::DIST_L2 && distance_type != cv::DIST_C) {
+            setlog("op_c_api: OpCvDistanceTransform: invalid distance_type %d", distance_type);
+            return 0;
+        }
+        if (mask_size != 0 && mask_size != 3 && mask_size != 5) {
+            setlog("op_c_api: OpCvDistanceTransform: mask_size must be 3, 5 or 0, got %d", mask_size);
+            return 0;
+        }
+        if (mask_size == 0 && distance_type != cv::DIST_L2) {
+            setlog("op_c_api: OpCvDistanceTransform: DIST_MASK_PRECISE(0) requires DIST_L2");
+            return 0;
+        }
+        cv::Mat result;
+        cv::distanceTransform(src, result, distance_type, mask_size);
+        if (!cv_store_out(out, std::move(result))) {
+            setlog("op_c_api: OpCvDistanceTransform: invalid output handle");
+            return 0;
+        }
+        out_int(ret, 1);
+        return 1;
+    } catch (const std::exception &e) {
+        setlog("op_c_api: exception in OpCvDistanceTransform: %s", e.what());
+        return 0;
+    } catch (...) {
+        setlog("op_c_api: unknown exception in OpCvDistanceTransform");
+        return 0;
+    }
+}
+
+int OP_CALL OpCvFloodFill(op_handle handle, op_handle img, int seed_x, int seed_y, int new_val_rgb, int lo_diff,
+                          int up_diff, int *ret) {
+    out_int(ret, 0);
+    if (!handle)
+        return 0;
+    CallScope scope(handle);
+    try {
+        // 就地修改，所以必须拿池内真值（get() 是浅拷贝但共享同一份像素 buffer）；
+        // 仍先做全部前置校验，任何一条不过都不碰像素。
+        cv::Mat mat = cv_mat_of(img);
+        if (mat.empty()) {
+            setlog("op_c_api: OpCvFloodFill: invalid image handle");
+            return 0;
+        }
+        if (mat.depth() != CV_8U) {
+            setlog("op_c_api: OpCvFloodFill: 8U image required");
+            return 0;
+        }
+        if (mat.channels() != 1 && mat.channels() != 3) {
+            setlog("op_c_api: OpCvFloodFill: 1 or 3 channel image required, got %d", mat.channels());
+            return 0;
+        }
+        if (seed_x < 0 || seed_y < 0 || seed_x >= mat.cols || seed_y >= mat.rows) {
+            setlog("op_c_api: OpCvFloodFill: seed (%d,%d) out of range %dx%d", seed_x, seed_y, mat.cols, mat.rows);
+            return 0;
+        }
+        if (lo_diff < 0 || up_diff < 0) {
+            setlog("op_c_api: OpCvFloodFill: lo/up diff must be non-negative");
+            return 0;
+        }
+        const cv::Scalar new_val = opcv::scalarFromRgbHex(new_val_rgb, mat.channels());
+        const cv::Scalar lo(lo_diff, lo_diff, lo_diff, lo_diff);
+        const cv::Scalar up(up_diff, up_diff, up_diff, up_diff);
+        // flags=4 表示 4 连通；loDiff/upDiff 走固定范围模式，与原图逐通道比较。
+        cv::floodFill(mat, cv::Point(seed_x, seed_y), new_val, nullptr, lo, up, 4);
+        out_int(ret, 1);
+        return 1;
+    } catch (const std::exception &e) {
+        setlog("op_c_api: exception in OpCvFloodFill: %s", e.what());
+        return 0;
+    } catch (...) {
+        setlog("op_c_api: unknown exception in OpCvFloodFill");
+        return 0;
+    }
+}
+
+int OP_CALL OpCvMinMaxLoc(op_handle handle, op_handle img, double *min_val, double *max_val, int *min_x, int *min_y,
+                          int *max_x, int *max_y, int *ret) {
+    out_int(ret, 0);
+    if (!handle)
+        return 0;
+    CallScope scope(handle);
+    try {
+        const cv::Mat mat = cv_mat_of(img);
+        if (mat.empty()) {
+            setlog("op_c_api: OpCvMinMaxLoc: invalid image handle");
+            return 0;
+        }
+        if (mat.channels() != 1) {
+            // 多通道的「最小值」没有唯一含义（分量间不可比），拒绝而不是挑一个口径糊过去。
+            setlog("op_c_api: OpCvMinMaxLoc: single-channel image required, got %d channels", mat.channels());
+            return 0;
+        }
+        double lo = 0.0, hi = 0.0;
+        cv::Point lo_pt, hi_pt;
+        cv::minMaxLoc(mat, &lo, &hi, &lo_pt, &hi_pt);
+        if (min_val)
+            *min_val = lo;
+        if (max_val)
+            *max_val = hi;
+        if (min_x)
+            *min_x = lo_pt.x;
+        if (min_y)
+            *min_y = lo_pt.y;
+        if (max_x)
+            *max_x = hi_pt.x;
+        if (max_y)
+            *max_y = hi_pt.y;
+        out_int(ret, 1);
+        return 1;
+    } catch (const std::exception &e) {
+        setlog("op_c_api: exception in OpCvMinMaxLoc: %s", e.what());
+        return 0;
+    } catch (...) {
+        setlog("op_c_api: unknown exception in OpCvMinMaxLoc");
+        return 0;
+    }
+}
+
+int OP_CALL OpCvDraw(op_handle handle, op_handle img, const wchar_t *spec, int color_rgb, int thickness, int *ret) {
+    out_int(ret, 0);
+    if (!handle || !spec)
+        return 0;
+    CallScope scope(handle);
+    try {
+        // 非 const：applyDrawSpec 就地绘制；get() 返回的是共享同一份像素 buffer 的浅拷贝，
+        // 所以改的就是池里那张图。spec 解析失败时 applyDrawSpec 保证一个像素都不动。
+        cv::Mat mat = cv_mat_of(img);
+        if (mat.empty()) {
+            setlog("op_c_api: OpCvDraw: invalid image handle");
+            return 0;
+        }
+        if (!opcv::applyDrawSpec(mat, std::wstring(safe_text(spec)), color_rgb, thickness)) {
+            setlog("op_c_api: OpCvDraw: draw spec rejected (parse error or unsupported image type)");
+            return 0;
+        }
+        out_int(ret, 1);
+        return 1;
+    } catch (const std::exception &e) {
+        setlog("op_c_api: exception in OpCvDraw: %s", e.what());
+        return 0;
+    } catch (...) {
+        setlog("op_c_api: unknown exception in OpCvDraw");
         return 0;
     }
 }

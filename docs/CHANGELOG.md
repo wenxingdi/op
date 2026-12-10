@@ -3,6 +3,63 @@
 > 基线：上游 0.4.8.3（6d6b285，2026-07-07）。以下为本仓库自有迭代记录。
 > 位置：`docs/CHANGELOG.md`（已纳入版本库，每次 fix/feat 提交后追加）；`doc2/CHANGELOG.md` 为历史副本（doc2/ 在 .gitignore）。
 
+### 2026-12-10 第八十批（feat：批D-2 句柄池打通 Python —— numpy 零拷贝桥 + 12 个句柄化运算）
+
+**为什么做**：批 D-1 只让 OpenCV 系「能拿句柄」，但句柄在 Python 里没法用——numpy 是 Python 侧
+事实上的图像类型，不能互转就还是要落盘中转。本批把两头补上：Python 的 `to_numpy`/`from_numpy`
+（零拷贝），以及 12 个句柄进出的运算（拆分/合并/按位/距离变换/漫水填充/最值定位/绘制等），
+让「读图 → 一串运算 → 回写」全程不落盘。
+
+**一、Python 零拷贝桥（`bindings/python/op/_ffi.py` + `api.py`）**
+
+| 接口 | 说明 |
+|---|---|
+| `to_numpy(source, flags=0, copy=False)` | 路径或句柄 → `ndarray`。默认**零拷贝可写视图**（`arr.ctypes.data == cv_data_ptr()`），改数组即改池内图 |
+| `from_numpy(arr)` | `ndarray` → 句柄（深拷贝进池）；限 uint8/int32/float32/float64，2 维=单通道、3 维=3/4 通道 |
+| `cv_imread/cv_from_buffer/cv_clone/cv_info/cv_data_ptr/cv_release` | 句柄生命周期直通 |
+
+关键实现：`to_numpy(路径)` 的句柄由返回数组**托管**——`_CvHandleGuard` 挂在承载像素的 ctypes
+数组上，数组随 ndarray 的 base 链存活，数组被回收时 `__del__` 自动 `cv_release`。这样「数组活着
+句柄就活着，数组死了句柄就释放」，不会漏也不会提前释放。
+
+**二、12 个句柄化运算（C 侧，`op_c_api.cpp` +594 行，DLL 侧全裸名）**
+
+`OpCvImwrite` / `OpCvImdecode` / `OpCvToGrayEx` / `OpCvThresholdEx` / `OpCvCvtColorEx` /
+`OpCvResizeEx` / `OpCvSplit` / `OpCvMerge` / `OpCvAdaptiveThreshold` / `OpCvBitwise` /
+`OpCvDistanceTransform` / `OpCvFloodFill` / `OpCvMinMaxLoc` / `OpCvDraw`。
+既有文件级同名导出（`OpCvToGray`/`OpCvThreshold`/`OpCvResize`）不动的，句柄版一律 `Ex` 后缀。
+
+Python 侧再包一层 `cv_gray_h` / `cv_threshold_h` / `cv_cvt_color_h` / `cv_resize_h` / `cv_split_h` /
+`cv_merge_h` / `cv_adaptive_threshold_h` / `cv_bitwise_h` / `cv_distance_transform_h` /
+`cv_flood_fill_h` / `cv_min_max_loc_h` / `cv_draw_h` / `cv_imwrite_h` / `cv_imdecode_h`：
+C 侧要求 `out` 是已存在的占位句柄（本批不代调用方创建），Python 自动造 1×1 占位、成功即交出、
+失败立刻回收，调用方只管「入参句柄 → 出参句柄」。
+
+**三、两条契约改动（都是修真实隐患，不是风格偏好）**
+- `OpCvSplit`：超出输入通道数的输出参数**一个字节都不动**。原实现对多余句柄调 `release()`，
+  会把调用方手里**别的图**销毁。
+- `OpCvMerge`：`img1..img4` 中间出现空洞（如 `ch1 + 0 + ch3`）现在**明确失败**。原实现遇到
+  第一个 0 就 `break`，静默少合并一路，调用方以为拿到 3 通道实际只有 2 通道。
+- 统一契约：**运算失败时 `out` 的内容一字不动**（结果先落在局部 `cv::Mat`，成功后一次性 `replace()`）。
+
+**四、验证**
+- 构建 exit 0（只剩既有 `warning C4190`/`D9025`）。
+- `CvHandleOpsTest` 14 条全 PASS；全量回归 **880 tests / 861 PASSED / 0 FAILED**（12 SKIPPED + 7 DISABLED），
+  对比批 D-1 基线 866/847：+14 注册 / +14 PASS，FAILED 仍为 0。
+- Python 探针 `scripts/probes/py_cv_handle_smoke.py` **60 条断言全 PASS**（含 11 条反向断言：
+  非法句柄、多通道喂单通道接口、越界种子、坏 spec、坏字节、int8/4 维数组等必须失败）。
+- 反证自查 4 处（改坏 → 必须红，均已还原）：`OpCvResizeEx` 插值写死 INTER_LINEAR → 用例红；
+  `OpCvThresholdEx` type 写死 BINARY → 用例红；Python 侧 `to_numpy` 强制拷贝 → 零拷贝断言红
+  （并连带 4 条）；`cv_release` 变空转 → 托管释放断言红。**「恒真断言」用这个办法能当场暴露。**
+
+**五、已知边界**
+- 句柄仍是裸 `int64`，没有 magic + 世代号：陈旧句柄会失败（池内已删除），但**伪造的随机 int64**
+  只要撞上仍在池里的号就会被当成有效句柄。要彻底解决需改句柄编码，属后续批次。
+- `OpCvGetData` 不做运行时尺寸护栏，调用方须先用 `OpCvGetInfo` 取尺寸再读。
+- `OpCvDraw` 的 spec 只覆盖测试用到的子集（图元 + 坐标 + 颜色 + 线宽），坏 spec 保证「不画半个图元」+ 返回 0，不做全量语法校验。
+- `OpCvDistanceTransform` 的 `mask_size=3/5` 是**近似**欧氏距离（5×5 图实测偏差 0.135~0.180），只有 `mask_size=0`（`DIST_MASK_PRECISE`）精确。
+- 没做 `CvImshow`（需零依赖 GDI 窗口 + 消息循环，与自动化场景冲突）与 `CvSkeletonAStar`（要先做骨架→A* 地图句柄化，依赖 `OpSetAStarMap` 改造，独立一批）。
+
 ### 2026-12-10 第七十九批（feat：批D-1 图像句柄池地基 —— OpenCV 系从「文件进出」升级为「句柄进出」）
 
 **为什么做**：现有 39 个 `OpCv*` 全是 `src_file → dst_file` 文件级接口，无法串联运算，也无法与

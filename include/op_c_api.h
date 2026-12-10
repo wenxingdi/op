@@ -532,6 +532,89 @@ OP_C_API int OP_CALL OpCvGetInfo(op_handle handle, op_handle img, int *width, in
 OP_C_API void *OP_CALL OpCvGetData(op_handle handle, op_handle img);
 OP_C_API int OP_CALL OpCvRelease(op_handle handle, op_handle img);
 
+// ---- 图像句柄池运算（批次 D-2b 2026-12-10）----
+// 全部句柄进出，不再落盘中转。命名规则：既有「文件级」导出已占用同名裸名的，句柄版一律加
+// Ex 后缀区分（OpCvToGray / OpCvThreshold / OpCvResize 的文件版见上方 L463/L489/L491）。
+//
+// 输出句柄契约（与文件版最大的差别）：out 是调用方**已存在**的占位句柄（通常是
+// OpCvClone / OpCvFromBuffer 造出来的），运算成功后就地替换其内容，句柄 id 不变；
+// **运算失败时 out 的内容一字不动**（不会把调用方的图写坏），返回 0。
+// 传入 0 或已 Release 的 out 一律失败（本批不代调用方创建句柄）。
+
+// 把句柄内容编码落盘。格式由扩展名决定（.png/.bmp/.jpg/.jpeg/.tif/.tiff/.webp/.ppm/.pgm），
+// 缺失或不认识按 .png。中文/日文路径可用（宽字符 fopen，与 OpCvImread 反向对称）。
+OP_C_API int OP_CALL OpCvImwrite(op_handle handle, op_handle img, const wchar_t *path, int *ret);
+
+// 从内存字节解码成**新**句柄（等价 OpCvImread 的内存版）。flags <= 0 = IMREAD_UNCHANGED
+// （保留原通道数），其余透传给 cv::imdecode。失败返回 0（下限 0 句柄）。
+OP_C_API op_handle OP_CALL OpCvImdecode(op_handle handle, const void *data, int len, int flags);
+
+// 句柄化灰度化（区别于 L463 的文件级 OpCvToGray(src_file, dst_file)）：支持 1/3/4 通道输入，
+// 输出恒为单通道同尺寸同深度（8U/32F/64F；32S 不支持，返回失败）。
+OP_C_API int OP_CALL OpCvToGrayEx(op_handle handle, op_handle img, op_handle out, int *ret);
+
+// 句柄化阈值（区别于 L491 的文件级 OpCvThreshold）。type 用 OpenCV 常量原值：
+// 0=THRESH_BINARY 1=THRESH_BINARY_INV 2=THRESH_TRUNC 3=THRESH_TOZERO 4=THRESH_TOZERO_INV
+// （+8 = THRESH_OTSU，+16 = THRESH_TRIANGLE，可直接相加，如 8 = BINARY|OTSU）。
+// 要求单通道图；输出恒为单通道同尺寸。
+OP_C_API int OP_CALL OpCvThresholdEx(op_handle handle, op_handle img, op_handle out, double threshold,
+                                     double max_value, int type, int *ret);
+
+// 颜色空间转换。code 用 OpenCV COLOR_* 原值（如 6=COLOR_BGR2GRAY、4=COLOR_BGR2RGB、
+// 40=COLOR_BGR2HSV）。输出通道数由 code 决定，可能变化（BGR2GRAY 3→1）。
+OP_C_API int OP_CALL OpCvCvtColorEx(op_handle handle, op_handle img, op_handle out, int code, int *ret);
+
+// 缩放（区别于 L489 的文件级 OpCvResize）。width/height 必须为正；插值用 OpenCV INTER_*
+// 原值，<0 时按 INTER_LINEAR 处理。输出通道数与输入一致。
+OP_C_API int OP_CALL OpCvResizeEx(op_handle handle, op_handle img, op_handle out, int width, int height,
+                                  int interpolation, int *ret);
+
+// 通道拆分：输入 1~4 通道，各通道写入 ch1..ch4（都是调用方已存在的占位句柄）；
+// 指针本身可为 NULL 或 0（该路不关心，不写）。channels 回传实际拆出的通道数，调用方据它
+// 判断哪几路有效 —— 超出输入通道数的输出参数**一个字节都不动**（不 release 调用方的句柄，
+// 那会毁掉调用方手里的其他图像；也不清零，以免误以为该句柄已失效）。
+OP_C_API int OP_CALL OpCvSplit(op_handle handle, op_handle img, op_handle ch1, op_handle ch2, op_handle ch3,
+                               op_handle ch4, int *channels, int *ret);
+
+// 通道合并：img1..img4 里传 0 的表示该路缺省，非 0 必须连续（image1,image2,... 中间不许空），
+// 且尺寸/深度一致。输出通道数 = 实际提供的路数（1~4）；4 路时 alpha 取 img4 自己的值
+// （本接口不合成 alpha —— 需要不透明 alpha 请把 A 通道先填满 255）。
+OP_C_API int OP_CALL OpCvMerge(op_handle handle, op_handle img1, op_handle img2, op_handle img3, op_handle img4,
+                               op_handle out, int *ret);
+
+// 自适应阈值。method 0=ADAPTIVE_THRESH_MEAN_C 1=ADAPTIVE_THRESH_GAUSSIAN_C；
+// type 见 OpCvThresholdEx（自适应下只允许 BINARY / BINARY_INV）；
+// block_size 必须是奇数且 >1（传偶数或 <3 返回失败）；c 为常数项。
+OP_C_API int OP_CALL OpCvAdaptiveThreshold(op_handle handle, op_handle img, op_handle out, double max_value,
+                                           int method, int type, int block_size, double c, int *ret);
+
+// 按位运算。op：0=AND 1=OR 2=XOR 3=NOT（NOT 时 b 必须传 0）。
+// a/b 必须同尺寸同通道数（AND/OR/XOR）；结果为同尺寸同类型新内容写入 out。
+OP_C_API int OP_CALL OpCvBitwise(op_handle handle, op_handle a, op_handle b, op_handle out, int op, int *ret);
+
+// 距离变换：输入必须单通道 8U，输出恒为单通道 32F。distance_type 用 OpenCV 原值
+// （1=DIST_L1 2=DIST_L2 3=DIST_C）；mask_size 只能是 3 或 5（0 表示 DIST_MASK_PRECISE，仅 DIST_L2 可用）。
+OP_C_API int OP_CALL OpCvDistanceTransform(op_handle handle, op_handle img, op_handle out, int distance_type,
+                                           int mask_size, int *ret);
+
+// 漫水填充：**就地**修改句柄 img 的像素（不回新句柄）。种子坐标越界返回失败且不改图。
+// new_val_rgb / lo_diff / up_diff 均按 OP 对外 RGB hex 口径（0xRRGGBB）；
+// lo/up 是容差（各通道允许的差值）。仅支持 8U 的 1/3/4 通道图。
+OP_C_API int OP_CALL OpCvFloodFill(op_handle handle, op_handle img, int seed_x, int seed_y, int new_val_rgb,
+                                   int lo_diff, int up_diff, int *ret);
+
+// 极值定位：**仅单通道**图（多通道返回失败并写日志）。min/max 数值与坐标分别回传，
+// 任一指针可为 NULL。min/max 有并列时取扫描顺序第一个（行优先）。
+OP_C_API int OP_CALL OpCvMinMaxLoc(op_handle handle, op_handle img, double *min_val, double *max_val, int *min_x,
+                                   int *min_y, int *max_x, int *max_y, int *ret);
+
+// 图元绘制：spec 串描述多个图元，'  ;  ' 分隔，每个形如 `kind=args`：
+//   rect=x,y,w,h / line=x1,y1,x2,y2 / circle=cx,cy,r / text=x,y|内容（仅 ASCII）
+// color_rgb 按 RGB hex；thickness <= 0 按 1 处理。**先整体解析、全部合法才绘制**，
+// 任何图元解析失败返回 0 且不修改图（不会画一半）。仅 8U 的 1/3/4 通道图。
+OP_C_API int OP_CALL OpCvDraw(op_handle handle, op_handle img, const wchar_t *spec, int color_rgb,
+                              int thickness, int *ret);
+
 // OCR
 OP_C_API int OP_CALL OpSetOcrEngine(op_handle handle, const wchar_t *path_of_engine, const wchar_t *dll_name,
                                     const wchar_t *argv);

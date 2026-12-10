@@ -44,6 +44,37 @@ class _InputEventView(ctypes.Structure):
 _INPUT_MONITOR_CALLBACK = ctypes.WINFUNCTYPE(None, ctypes.POINTER(_InputEventView), ctypes.c_void_p)
 
 
+class _CvHandleGuard:
+    """句柄所有权令牌：对象被回收时自动 ``cv_release``（幂等，异常全部吞掉）。
+
+    ``to_numpy`` 把它挂在承载像素的 ctypes 数组上，数组随 ndarray 的 base 链存活，
+    所以「numpy 数组活着 → 句柄活着；数组被回收 → 句柄释放」。
+    """
+
+    __slots__ = ("_op", "_handle", "_released")
+
+    def __init__(self, op: "Op", handle: int) -> None:
+        self._op = op
+        self._handle = int(handle)
+        self._released = False
+
+    @property
+    def handle(self) -> int:
+        return self._handle
+
+    def release(self) -> None:
+        if self._released:
+            return
+        self._released = True
+        try:
+            self._op.cv_release(self._handle)
+        except Exception:  # pragma: no cover - 解释器退出阶段 DLL 可能已卸载
+            pass
+
+    def __del__(self) -> None:  # pragma: no cover - 依赖 GC 时机
+        self.release()
+
+
 class Op:
     def __init__(
         self,
@@ -1789,6 +1820,303 @@ class Op:
 
     def cv_load_template_list(self, template_list: str) -> bool:
         return self._call_ok("OpCvLoadTemplateList", template_list)
+
+    # ---- 图像句柄池（批次 D 2026-12-10）----
+    # 句柄是**进程级 int64 不透明值**（0 = 失败/无效），从 1 起单调递增且永不复用 ——
+    # 已 release 的陈旧句柄一律返回 0，不会悄悄指向一张新图。
+    # 与 numpy 的桥见 :meth:`to_numpy` / :meth:`from_numpy`，默认**零拷贝**。
+    _CV_DTYPE_BY_CODE = {0: "uint8", 1: "int32", 2: "float32", 3: "float64"}
+    _CV_CODE_BY_DTYPE = {v: k for k, v in _CV_DTYPE_BY_CODE.items()}
+
+    def cv_imread(self, path: str | Path, flags: int = 0) -> int:
+        """把图片读进句柄池，返回句柄（0 = 失败）。中文路径可用。
+
+        flags：<=0 按原样解码（保留 alpha）；1 灰度；2 彩色。与 OpenCV imread 口径一致。
+        **用完必须 :meth:`cv_release`**，池容量 4096。
+        """
+        return int(self._dll.OpCvImread(self._handle, str(path), int(flags)) or 0)
+
+    def cv_from_buffer(
+        self, data, width: int, height: int, channels: int, dtype: int = 0
+    ) -> int:
+        """把内存缓冲包装成句柄（返回 0 = 失败）。池内是**深拷贝**，可立即释放原缓冲。
+
+        data 可以是 numpy 数组（自动取地址）、int 地址、``ctypes.c_void_p`` 或 bytes。
+        channels 只支持 1/3/4；dtype 见 :attr:`_CV_DTYPE_BY_CODE`。
+        """
+        keep = None
+        ptr = self._as_void_p(data)
+        if ptr is None and isinstance(data, (bytes, bytearray, memoryview)):
+            raw = bytes(data)
+            keep = (ctypes.c_char * len(raw)).from_buffer_copy(raw)
+            ptr = ctypes.cast(keep, ctypes.c_void_p)
+        if ptr is None:
+            return 0
+        h = int(
+            self._dll.OpCvFromBuffer(
+                self._handle, ptr, int(width), int(height), int(channels), int(dtype)
+            )
+            or 0
+        )
+        del keep  # 深拷贝已完成，缓冲可以走
+        return h
+
+    def cv_clone(self, img: int) -> int:
+        """深拷贝一个句柄（返回新句柄，0 = 失败）。"""
+        return int(self._dll.OpCvClone(self._handle, int(img)) or 0)
+
+    def cv_info(self, img: int) -> tuple[int, int, int, int] | None:
+        """返回 (宽, 高, 通道数, dtype码)；句柄非法/已释放返回 None。"""
+        w = ctypes.c_int(0)
+        h = ctypes.c_int(0)
+        c = ctypes.c_int(0)
+        d = ctypes.c_int(0)
+        ok = self._dll.OpCvGetInfo(
+            self._handle, int(img), ctypes.byref(w), ctypes.byref(h), ctypes.byref(c),
+            ctypes.byref(d), None,
+        )
+        if not ok:
+            return None
+        return int(w.value), int(h.value), int(c.value), int(d.value)
+
+    def cv_data_ptr(self, img: int) -> int:
+        """句柄内像素数据的裸地址（0 = 失败）。**release 之后立即失效**，别保存。"""
+        return int(self._dll.OpCvGetData(self._handle, int(img)) or 0)
+
+    def cv_release(self, img: int) -> bool:
+        """释放句柄。重复释放/陈旧句柄返回 False（不会误伤新图）。"""
+        return bool(self._dll.OpCvRelease(self._handle, int(img)))
+
+    def to_numpy(self, source, flags: int = 0, copy: bool = False):
+        """图片路径或已有句柄 → ``numpy.ndarray``。
+
+        - ``source`` 为路径：内部 imread，句柄由返回数组**托管**，数组被回收时自动 release。
+        - ``source`` 为句柄：借用，不托管（调用方自己 release）。
+        - 默认**零拷贝**，返回的是 DLL 池内数据的**可写视图**，改它就改句柄里的图。
+        - ``copy=True``：立刻拷一份、随即 release 句柄，得到独立可长期持有的数组。
+
+        形状：单通道 (高, 宽)；三/四通道 (高, 宽, 通道)。dtype 按图的 depth 映射
+        （uint8/int32/float32/float64）。需要 numpy。
+        """
+        np = self._require_numpy()
+        owns = not isinstance(source, int)
+        img = self.cv_imread(source, flags) if owns else int(source)
+        if not img:
+            raise RuntimeError(f"to_numpy: 打不开图像 {source!r}")
+        info = self.cv_info(img)
+        if info is None:
+            if owns:
+                self.cv_release(img)
+            raise RuntimeError(f"to_numpy: 句柄 {img} 无效")
+        width, height, channels, dtype_code = info
+        np_dtype = np.dtype(self._CV_DTYPE_BY_CODE.get(dtype_code, "uint8"))
+        nbytes = width * height * channels * np_dtype.itemsize
+        addr = self.cv_data_ptr(img)
+        if not addr or nbytes <= 0:
+            if owns:
+                self.cv_release(img)
+            raise RuntimeError(f"to_numpy: 句柄 {img} 无像素数据")
+        buf = (ctypes.c_char * nbytes).from_address(addr)
+        if owns:
+            # 句柄托管：guard 挂在 ctypes 数组上，数组随 ndarray 的 base 链存活，
+            # 数组被回收时 guard.__del__ 自动 release。这个顺序不能颠倒。
+            buf._op_cv_guard = _CvHandleGuard(self, img)  # noqa: SLF001
+        arr = np.ctypeslib.as_array(buf).view(np_dtype)
+        shape = (height, width) if channels == 1 else (height, width, channels)
+        arr = arr.reshape(shape)
+        if copy:
+            arr = arr.copy()
+            if owns:
+                self.cv_release(img)
+        return arr
+
+    def from_numpy(self, array, channels: int | None = None) -> int:
+        """``numpy.ndarray`` → 句柄（深拷贝进池，返回 0 = 失败）。
+
+        接受 2 维（单通道）或 3 维（3/4 通道）数组，dtype 限 uint8/int32/float32/float64；
+        非连续数组自动 ``ascontiguousarray``。返回的句柄用完要 :meth:`cv_release`。
+        """
+        np = self._require_numpy()
+        arr = np.ascontiguousarray(array)
+        code = self._CV_CODE_BY_DTYPE.get(arr.dtype.name)
+        if code is None:
+            raise TypeError(f"from_numpy: 不支持的 dtype {arr.dtype.name}（限 uint8/int32/float32/float64）")
+        if arr.ndim == 2:
+            height, width = arr.shape
+            ch = 1
+        elif arr.ndim == 3:
+            height, width, ch = arr.shape
+        else:
+            raise ValueError(f"from_numpy: 只接受 2/3 维数组，收到 {arr.ndim} 维")
+        if channels is not None:
+            ch = int(channels)
+        if ch not in (1, 3, 4):
+            raise ValueError(f"from_numpy: 通道数只支持 1/3/4，收到 {ch}")
+        return self.cv_from_buffer(arr, width, height, ch, code)
+
+    # ---- 句柄化运算（批次 D-2b 2026-12-10）----
+    # 统一契约：入参是**输入句柄**，成功返回**新句柄**（失败返回 0/False），
+    # 用完同样要 cv_release。命名后缀 `_h` = 操作句柄（与文件级的 cv_to_gray(src,dst) 区分）。
+    # 实现方式：C 侧要求 out 是已存在的占位句柄，这里自动造 1×1 占位、成功即交出，
+    # 失败则立刻回收占位 —— 调用方不需要关心 out 参数。
+    def _cv_placeholder(self) -> int:
+        """造一个 1×1 占位句柄给 out 参数用（本批 C API 要求 out 已存在）。"""
+        return self.cv_from_buffer(b"\x00\x00\x00", 1, 1, 3, 0)
+
+    def _cv_new_out(self, name: str, img: int, *args) -> int:
+        out = self._cv_placeholder()
+        if not out:
+            return 0
+        if not getattr(self._dll, name)(self._handle, int(img), out, *args):
+            self.cv_release(out)
+            return 0
+        return out
+
+    def cv_gray_h(self, img: int) -> int:
+        """句柄化灰度化（输入 1/3/4 通道，输出单通道同尺寸）。"""
+        return self._cv_new_out("OpCvToGrayEx", img, None)
+
+    def cv_threshold_h(self, img: int, threshold: float, max_value: float, type: int = 0) -> int:
+        """句柄化阈值（type 用 OpenCV 原值，可 +8 OTSU / +16 TRIANGLE）。要求单通道图。"""
+        return self._cv_new_out("OpCvThresholdEx", img, float(threshold), float(max_value), int(type), None)
+
+    def cv_cvt_color_h(self, img: int, code: int) -> int:
+        """颜色空间转换（code 用 OpenCV COLOR_* 原值，如 6=BGR2GRAY 40=BGR2HSV）。"""
+        return self._cv_new_out("OpCvCvtColorEx", img, int(code), None)
+
+    def cv_resize_h(self, img: int, width: int, height: int, interpolation: int = -1) -> int:
+        """缩放（interpolation 用 OpenCV INTER_* 原值，<0 按双线性）。"""
+        return self._cv_new_out("OpCvResizeEx", img, int(width), int(height), int(interpolation), None)
+
+    def cv_adaptive_threshold_h(
+        self, img: int, max_value: float, method: int = 0, type: int = 0, block_size: int = 3, c: float = 0.0
+    ) -> int:
+        """自适应阈值（method 0=MEAN_C 1=GAUSSIAN_C；block_size 必须奇数且 >1）。"""
+        return self._cv_new_out(
+            "OpCvAdaptiveThreshold", img, float(max_value), int(method), int(type), int(block_size), float(c), None
+        )
+
+    def cv_bitwise_h(self, a: int, b: int, op: int = 0) -> int:
+        """按位运算（op 0=and 1=or 2=xor 3=not；op=3 时忽略 b）。"""
+        out = self._cv_placeholder()
+        if not out:
+            return 0
+        if not self._dll.OpCvBitwise(self._handle, int(a), int(b or 0), out, int(op), None):
+            self.cv_release(out)
+            return 0
+        return out
+
+    def cv_distance_transform_h(self, img: int, distance_type: int = 1, mask_size: int = 3) -> int:
+        """距离变换（distance_type 1=L1 2=L2 3=C；mask_size 0=精确 3/5=近似）。"""
+        return self._cv_new_out("OpCvDistanceTransform", img, int(distance_type), int(mask_size), None)
+
+    def cv_split_h(self, img: int) -> list[int]:
+        """拆分通道，返回各通道独立句柄列表（长度 = 实际通道数；失败返回空列表）。"""
+        outs = [self._cv_placeholder() for _ in range(4)]
+        if not all(outs):
+            for h in outs:
+                if h:
+                    self.cv_release(h)
+            return []
+        channels = ctypes.c_int(0)
+        ok = self._dll.OpCvSplit(
+            self._handle, int(img), outs[0], outs[1], outs[2], outs[3], ctypes.byref(channels), None
+        )
+        valid = outs[: channels.value] if ok else []
+        for h in outs[len(valid) :]:
+            self.cv_release(h)
+        return valid
+
+    def cv_merge_h(self, images) -> int:
+        """合并 1~4 个单通道句柄为一个新句柄（列表须连续，不能中间留空）。"""
+        handles = [int(h) for h in images]
+        if not 1 <= len(handles) <= 4:
+            return 0
+        padded = handles + [0] * (4 - len(handles))
+        out = self._cv_placeholder()
+        if not out:
+            return 0
+        if not self._dll.OpCvMerge(self._handle, *padded, out, None):
+            self.cv_release(out)
+            return 0
+        return out
+
+    def cv_flood_fill_h(
+        self, img: int, seed_x: int, seed_y: int, new_val_rgb: int, lo_diff: int = 0, up_diff: int = 0
+    ) -> bool:
+        """漫水填充：**就地改写**句柄内的图（不是返回新句柄）。"""
+        return bool(
+            self._dll.OpCvFloodFill(
+                self._handle, int(img), int(seed_x), int(seed_y), int(new_val_rgb), int(lo_diff), int(up_diff), None
+            )
+        )
+
+    def cv_min_max_loc_h(self, img: int):
+        """单通道图的最值及坐标 → (min_val, max_val, min_x, min_y, max_x, max_y)；失败返回 None。"""
+        mn = ctypes.c_double(0.0)
+        mx = ctypes.c_double(0.0)
+        mnx = ctypes.c_int(0)
+        mny = ctypes.c_int(0)
+        mxx = ctypes.c_int(0)
+        mxy = ctypes.c_int(0)
+        ok = self._dll.OpCvMinMaxLoc(
+            self._handle,
+            int(img),
+            ctypes.byref(mn),
+            ctypes.byref(mx),
+            ctypes.byref(mnx),
+            ctypes.byref(mny),
+            ctypes.byref(mxx),
+            ctypes.byref(mxy),
+            None,
+        )
+        if not ok:
+            return None
+        return mn.value, mx.value, mnx.value, mny.value, mxx.value, mxy.value
+
+    def cv_draw_h(self, img: int, spec: str, color_rgb: int = 0xFFFFFF, thickness: int = 1) -> bool:
+        """按 spec 串在句柄图上**就地**画图元，如 ``rect=10,10,100,50;line=0,0,50,50``。"""
+        return bool(self._dll.OpCvDraw(self._handle, int(img), str(spec), int(color_rgb), int(thickness), None))
+
+    def cv_imwrite_h(self, img: int, path: str | Path) -> bool:
+        """把句柄内容存盘（格式按扩展名；中文路径可用）。"""
+        return bool(self._dll.OpCvImwrite(self._handle, int(img), str(path), None))
+
+    def cv_imdecode_h(self, data, flags: int = 0) -> int:
+        """从内存字节解码成新句柄（PNG/JPEG 等编码图的原始字节；0 = 解码失败）。"""
+        if not isinstance(data, (bytes, bytearray, memoryview)):
+            raise TypeError("cv_imdecode_h: 只接受 bytes/bytearray/memoryview")
+        raw = bytes(data)
+        if not raw:
+            return 0
+        keep = (ctypes.c_char * len(raw)).from_buffer_copy(raw)
+        h = int(
+            self._dll.OpCvImdecode(self._handle, ctypes.cast(keep, ctypes.c_void_p), len(raw), int(flags)) or 0
+        )
+        del keep
+        return h
+
+    @staticmethod
+    def _as_void_p(data) -> ctypes.c_void_p | None:
+        """把 numpy 数组 / int 地址 / c_void_p 归一成 c_void_p；不认识返回 None。"""
+        if data is None:
+            return None
+        if isinstance(data, ctypes.c_void_p):
+            return data
+        if isinstance(data, int):
+            return ctypes.c_void_p(data)
+        ctyp = getattr(data, "ctypes", None)
+        if ctyp is not None:  # numpy 数组
+            return ctypes.cast(data.ctypes.data_as(ctypes.c_void_p), ctypes.c_void_p)
+        return None
+
+    @staticmethod
+    def _require_numpy():
+        try:
+            import numpy  # noqa: PLC0415
+        except ImportError as exc:  # pragma: no cover - 环境缺依赖
+            raise RuntimeError("该接口需要 numpy，请先 pip install numpy") from exc
+        return numpy
 
     def cv_to_gray(self, src_file: str | Path, dst_file: str | Path) -> bool:
         return self._call_ok("OpCvToGray", str(src_file), str(dst_file))

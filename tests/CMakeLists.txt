@@ -1,4 +1,4 @@
-﻿cmake_minimum_required(VERSION 3.10)
+cmake_minimum_required(VERSION 3.10)
 
 # 测试目标必须与 libop 用同一档 C++ 标准。
 # 起因：hook/SharedFrame.h 本轮由 HookCapture.cpp 抽成 header-only、并被测试直接 include，
@@ -328,6 +328,12 @@ endif()
 # 依赖 OpenCV（测试侧自己用 cv::imencode 造 BMP 并逐字节对拍），故与 opencv_test 同门槛。
 if(OP_HAS_OPENCV_SOURCES AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/cv_handle_test.cpp")
   list(APPEND OP_TEST_SOURCES "cv_handle_test.cpp")
+endif()
+
+# 批 D-2b（2026-12-10）：12 个句柄化 OpenCV 接口端到端 —— 逐像素对拍 + 反向断言
+# （非法句柄/错误通道数/越界坐标必须失败）+ 失败不动输出句柄 + 坏 spec 不画半个图元。
+if(OP_HAS_OPENCV_SOURCES AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/cv_handle_ops_test.cpp")
+  list(APPEND OP_TEST_SOURCES "cv_handle_ops_test.cpp")
 endif()
 
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/keypad/edit_control_keypad_test.cpp")
