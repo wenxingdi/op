@@ -722,19 +722,6 @@ class Op:
         )
         return int(total.value), int(avail.value), int(percent.value), int(ret.value)
 
-    def get_memory_usage(self) -> tuple[int, int, int]:
-        """物理内存，返回 (总量 MB, 可用 MB, 使用率 0~100)；失败返回 (-1, -1, -1)。"""
-        total = ctypes.c_int(-1)
-        avail = ctypes.c_int(-1)
-        percent = ctypes.c_int(-1)
-        ret = ctypes.c_int(0)
-        ok = self._dll.OpGetMemoryUsage(
-            self._handle, ctypes.byref(total), ctypes.byref(avail), ctypes.byref(percent), ctypes.byref(ret)
-        )
-        if not ok and not ret.value:
-            return -1, -1, -1
-        return int(total.value), int(avail.value), int(percent.value)
-
     def get_cpu_type(self) -> int:
         """CPU 架构：0=未知 1=x86 2=x64 3=ARM/ARM64；读不到返回 -1。"""
         return self._call_int_with_ret("OpGetCpuType")[0]
