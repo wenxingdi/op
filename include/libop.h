@@ -781,6 +781,9 @@ class OP_API Op {
     void Hex2HSV(_In_ const wchar_t *color, _Out_ double *h, _Out_ double *s, _Out_ double *v, _Out_ long *ret);
     // RGB 分量转 "RRGGBB"（大写），分量越界按 0/255 截断。
     void GetColorHex(_In_ long r, _In_ long g, _In_ long b, _Out_ std::wstring &ret);
+    // 红蓝互换（批 A 2026-12-10，迁移自 dx 的 RGB2BGR/BGR2RGB）。
+    // 输入 "RRGGBB" 或 "AARRGGBB"（#/0x 前缀可选），输出同宽度大写串；解析失败返回空串。
+    void SwapRB(_In_ const wchar_t *color, _Out_ std::wstring &ret);
     //
     // 设置图像输入方式，默认窗口截图
     void SetDisplayInput(_In_ const wchar_t *mode, _Out_ long *ret);
@@ -1499,6 +1502,22 @@ class OP_API Op {
     void GetFileName(_In_ const wchar_t *file_path, _In_ long flag, _Out_ std::wstring &retstr);
     // 相对路径转绝对路径（不做存在性检查，仅规范化 .\ ..\ 与斜杠）
     void ToAbsolutePath(_In_ const wchar_t *path, _Out_ std::wstring &retstr);
+
+    // ---- INI 读写（批 A 新增 2026-12-10）----
+    // 标准 INI 文本（UTF-8 带 BOM）；节名/键名大小写不敏感；写回保留注释与节顺序。
+    // 读失败返回 def_value。写入走原子替换（.optmp + MoveFileEx）。
+    void ReadIni(_In_ const wchar_t *file_name, _In_ const wchar_t *section, _In_ const wchar_t *key,
+                 _In_ const wchar_t *def_value, _Out_ std::wstring &retstr);
+    void WriteIni(_In_ const wchar_t *file_name, _In_ const wchar_t *section, _In_ const wchar_t *key,
+                  _In_ const wchar_t *value, _Out_ long *ret);
+    // 删除单个键；键不存在视为成功
+    void DeleteIni(_In_ const wchar_t *file_name, _In_ const wchar_t *section, _In_ const wchar_t *key,
+                   _Out_ long *ret);
+    // 删除整个节（含节内全部键）；节不存在视为成功
+    void DeleteIniSection(_In_ const wchar_t *file_name, _In_ const wchar_t *section, _Out_ long *ret);
+    // 枚举节名/键名，返回 "a|b|c"；section 传空串=枚举全文所有键
+    void EnumIniSection(_In_ const wchar_t *file_name, _Out_ std::wstring &retstr);
+    void EnumIniKey(_In_ const wchar_t *file_name, _In_ const wchar_t *section, _Out_ std::wstring &retstr);
 
     // ---- 组合键（P1 新增 2026-10-15）----
     // 发送组合键，combo 形如 "ctrl+alt+a" / "shift+f1" / "win+d"。修饰键支持 ctrl/control/alt/shift/win，主键支持

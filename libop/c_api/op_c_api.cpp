@@ -1461,6 +1461,15 @@ const wchar_t *OP_CALL OpGetColorHex(op_handle handle, int r, int g, int b) {
     return call_string(handle, [&](op::Op &op, std::wstring &ret) { op.GetColorHex(r, g, b, ret); });
 }
 
+// 红蓝互换（批 A 新增 2026-12-10）：两个方向是同一个变换，保留两个名字只为迁移脚本对得上。
+const wchar_t *OP_CALL OpRGB2BGR(op_handle handle, const wchar_t *color) {
+    return call_string(handle, [&](op::Op &op, std::wstring &ret) { op.SwapRB(color, ret); });
+}
+
+const wchar_t *OP_CALL OpBGR2RGB(op_handle handle, const wchar_t *color) {
+    return call_string(handle, [&](op::Op &op, std::wstring &ret) { op.SwapRB(color, ret); });
+}
+
 int OP_CALL OpGetColorNum(op_handle handle, int x1, int y1, int x2, int y2, const wchar_t *color, double sim) {
     return call_ret(handle, [&](op::Op &op, long *ret) { op.GetColorNum(x1, y1, x2, y2, safe_text(color), sim, ret); });
 }
@@ -2539,6 +2548,43 @@ const wchar_t *OP_CALL OpGetFileName(op_handle handle, const wchar_t *file_path,
 
 const wchar_t *OP_CALL OpToAbsolutePath(op_handle handle, const wchar_t *path) {
     return call_string(handle, [&](op::Op &op, std::wstring &ret) { op.ToAbsolutePath(safe_text(path), ret); });
+}
+
+// ---- INI 读写（批 A 新增 2026-12-10）----
+
+const wchar_t *OP_CALL OpReadIni(op_handle handle, const wchar_t *file_name, const wchar_t *section,
+                                 const wchar_t *key, const wchar_t *def_value) {
+    return call_string(handle, [&](op::Op &op, std::wstring &ret) {
+        op.ReadIni(safe_text(file_name), safe_text(section), safe_text(key), safe_text(def_value), ret);
+    });
+}
+
+int OP_CALL OpWriteIni(op_handle handle, const wchar_t *file_name, const wchar_t *section, const wchar_t *key,
+                       const wchar_t *value) {
+    return call_ret(handle, [&](op::Op &op, long *ret) {
+        op.WriteIni(safe_text(file_name), safe_text(section), safe_text(key), safe_text(value), ret);
+    });
+}
+
+int OP_CALL OpDeleteIni(op_handle handle, const wchar_t *file_name, const wchar_t *section, const wchar_t *key) {
+    return call_ret(handle, [&](op::Op &op, long *ret) {
+        op.DeleteIni(safe_text(file_name), safe_text(section), safe_text(key), ret);
+    });
+}
+
+int OP_CALL OpDeleteIniSection(op_handle handle, const wchar_t *file_name, const wchar_t *section) {
+    return call_ret(
+        handle, [&](op::Op &op, long *ret) { op.DeleteIniSection(safe_text(file_name), safe_text(section), ret); });
+}
+
+const wchar_t *OP_CALL OpEnumIniSection(op_handle handle, const wchar_t *file_name) {
+    return call_string(handle, [&](op::Op &op, std::wstring &ret) { op.EnumIniSection(safe_text(file_name), ret); });
+}
+
+const wchar_t *OP_CALL OpEnumIniKey(op_handle handle, const wchar_t *file_name, const wchar_t *section) {
+    return call_string(handle, [&](op::Op &op, std::wstring &ret) {
+        op.EnumIniKey(safe_text(file_name), safe_text(section), ret);
+    });
 }
 
 // ---- 组合键（P1 新增 2026-10-15）----

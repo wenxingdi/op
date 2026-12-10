@@ -482,6 +482,30 @@ void op::Op::GetColorHex(long r, long g, long b, std::wstring &ret) {
     append_hex_byte(ret, clamp_byte(b));
 }
 
+// 红蓝互换（批 A 2026-12-10，迁移自 dx 的 RGB2BGR/BGR2RGB）。
+// 输入 "RRGGBB" 或 "AARRGGBB"（# / 0x 前缀可选），输出保持相同宽度、大写。
+// 解析失败返回空串 —— 与 Hex2RGB 的"失败置 0"不同：这里是字符串变换，
+// 返回空串调用方能一眼看出"没转成功"，而返回原串会被误当成成功的恒等变换。
+void op::Op::SwapRB(const wchar_t *color, std::wstring &ret) {
+    ret.clear();
+    int a = 0, r = 0, g = 0, b = 0;
+    if (!parse_hex_color(color, a, r, g, b))
+        return;
+    // 宽度判定：原文有效位数决定输出位数（6 位不带 alpha，8 位带）
+    const std::wstring src = color ? color : L"";
+    size_t digits = 0;
+    for (wchar_t c : src) {
+        if (iswxdigit(c))
+            ++digits;
+    }
+    const bool with_alpha = digits > 6;
+    if (with_alpha)
+        append_hex_byte(ret, clamp_byte(a));
+    append_hex_byte(ret, clamp_byte(b)); // ← 原本的 B 放到 R 位
+    append_hex_byte(ret, clamp_byte(g));
+    append_hex_byte(ret, clamp_byte(r)); // ← 原本的 R 放到 B 位
+}
+
 void op::Op::RGB2HSV(long r, long g, long b, double *h, double *s, double *v, long *ret) {
     internal::set_result(h, 0.0);
     internal::set_result(s, 0.0);

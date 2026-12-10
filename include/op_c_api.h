@@ -397,6 +397,12 @@ OP_C_API int OP_CALL OpRGB2HSV(op_handle handle, int r, int g, int b, double *h,
 OP_C_API int OP_CALL OpHex2HSV(op_handle handle, const wchar_t *color, double *h, double *s, double *v);
 /* RGB 转 "RRGGBB"（大写）。 */
 OP_C_API const wchar_t *OP_CALL OpGetColorHex(op_handle handle, int r, int g, int b);
+/* 红蓝互换（批 A 新增 2026-12-10）：迁移自 dx 的 RGB2BGR / BGR2RGB。
+ * 输入 "RRGGBB" 或 "AARRGGBB"（可带 # / 0x 前缀，大小写不敏感），返回同宽度大写串。
+ * 两个方向的变换相同（都是 R↔B 交换），但保留两个名字是为了让迁移脚本可以逐行对应。
+ * 解析失败返回空串。 */
+OP_C_API const wchar_t *OP_CALL OpRGB2BGR(op_handle handle, const wchar_t *color);
+OP_C_API const wchar_t *OP_CALL OpBGR2RGB(op_handle handle, const wchar_t *color);
 OP_C_API int OP_CALL OpGetColorNum(op_handle handle, int x1, int y1, int x2, int y2, const wchar_t *color,
                                    double sim);
 OP_C_API int OP_CALL OpSetDisplayInput(op_handle handle, const wchar_t *mode);
@@ -819,6 +825,23 @@ OP_C_API int OP_CALL OpWriteStringToFile(op_handle handle, const wchar_t *file_n
 // 路径解析：flag 0=文件名含扩展名 1=仅文件名 2=仅扩展名(含.) 3=目录部分
 OP_C_API const wchar_t *OP_CALL OpGetFileName(op_handle handle, const wchar_t *file_path, int flag);
 OP_C_API const wchar_t *OP_CALL OpToAbsolutePath(op_handle handle, const wchar_t *path);
+
+// ---- INI 读写（批 A 新增 2026-12-10）----
+// 标准 INI 文本，UTF-8 带 BOM 落盘；节名/键名**大小写不敏感**；保留原文件注释与节顺序。
+// 读失败（文件不存在/无该键）返回 def_value；写入为原子替换（先写 .optmp 再 MoveFileEx）。
+OP_C_API const wchar_t *OP_CALL OpReadIni(op_handle handle, const wchar_t *file_name, const wchar_t *section,
+                                          const wchar_t *key, const wchar_t *def_value);
+OP_C_API int OP_CALL OpWriteIni(op_handle handle, const wchar_t *file_name, const wchar_t *section, const wchar_t *key,
+                                const wchar_t *value);
+// 删除单个键；键不存在视为成功（ret=1）。
+OP_C_API int OP_CALL OpDeleteIni(op_handle handle, const wchar_t *file_name, const wchar_t *section,
+                                 const wchar_t *key);
+// 删除整个节（含节内全部键）；节不存在视为成功。
+OP_C_API int OP_CALL OpDeleteIniSection(op_handle handle, const wchar_t *file_name, const wchar_t *section);
+// 枚举节名/键名，返回 "a|b|c"（与文件列表同风格）；文件不存在返回空串。
+// EnumIniKey 的 section 传空串 = 枚举全文所有键（去重保序）。
+OP_C_API const wchar_t *OP_CALL OpEnumIniSection(op_handle handle, const wchar_t *file_name);
+OP_C_API const wchar_t *OP_CALL OpEnumIniKey(op_handle handle, const wchar_t *file_name, const wchar_t *section);
 
 // ---- 组合键（P1 新增 2026-10-15）：形如 "ctrl+alt+a" / "shift+f1" / "win+d" ----
 OP_C_API int OP_CALL OpKeyPressHotkey(op_handle handle, const wchar_t *combo);
