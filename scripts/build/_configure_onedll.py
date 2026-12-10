@@ -54,7 +54,7 @@ cmd = [
     "-DOPENCV_LIB_SUFFIX=500",
     "-DOP_BUILD_TESTS=ON",
     "-DOP_PYTHON_WHEEL=OFF",
-    "-DOP_OCR_MODELS_DIR=" + os.path.join(ROOT, "build", "_deps", "ocr_models_fp16"),
+    "-DOP_OCR_MODELS_DIR=" + os.path.join(ROOT, "build/_deps/ocr_models"),
     "-DVCPKG_APPLOCAL_DEPS=OFF",
 ]
 
