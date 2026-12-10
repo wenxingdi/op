@@ -35,6 +35,84 @@ using op::img::utf8_to_wstring;
 namespace {
 const double PI = 3.14159265358979323846;
 
+// ── 模型资源解压（2026-12-10，任务 4 体积压缩）────────────────────────────
+// op_c_api_x64.dll 单 DLL 版里 .rsrc 段 30.69 MiB（占 48.8%），全是原始 ONNX 权重。
+// 模型精度不能动（fp16/INT8 实测有识别差异，见 docs/2026-12/单DLL体积压缩报告），
+// 但 「文件里的字节」可以压 —— 权重近似随机，LZMA 也只到 83.7%。
+//
+// 这里用 Windows 自带的 RtlCompressBuffer/RtlDecompressBuffer（ntdll，
+// COMPRESSION_FORMAT_XPRESS_HUFF），零新增依赖，实测 82.4%/88.2%/91.4%，
+// 与 LZMA 的 78.9%/85.9%/90.0% 相差不到 1 MB。运行期只解压一次（引擎首次初始化），
+// 解压后交给 ORT 的字节与 fp32 原始模型逐字节相同 → 识别结果零差异。
+//
+// 资源格式（自描述，未压缩资源原样兼容，两种可混用）：
+//   "XPHU" + uint32 LE 原始长度 + XPRESS_HUFF 流
+using RtlGetCompressionWorkSpaceSizeFn = LONG(NTAPI *)(USHORT, PULONG, PULONG);
+using RtlDecompressBufferExFn = LONG(NTAPI *)(USHORT, PUCHAR, ULONG, PUCHAR, ULONG,
+                                             PULONG, PVOID);
+
+constexpr USHORT kCompressFormatXpressHuff = 0x0004;
+
+struct CompressApis {
+    RtlGetCompressionWorkSpaceSizeFn size = nullptr;
+    RtlDecompressBufferExFn decompress = nullptr;
+    bool ok() const { return size && decompress; }
+};
+
+// 缓存 ntdll 导出（只解析一次）；SEH 环境被破坏时也不影响主流程，失败就退化为「不压缩」。
+const CompressApis &compress_apis() {
+    static CompressApis api = [] {
+        CompressApis a;
+        HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+        if (!nt) return a;
+        // 用 GetProcAddress 而非静态导入：老系统/受限环境缺导出时 DLL 仍能加载。
+        a.size = reinterpret_cast<RtlGetCompressionWorkSpaceSizeFn>(
+            GetProcAddress(nt, "RtlGetCompressionWorkSpaceSize"));
+        a.decompress = reinterpret_cast<RtlDecompressBufferExFn>(
+            GetProcAddress(nt, "RtlDecompressBufferEx"));
+        return a;
+    }();
+    return api;
+}
+
+// 解压资源段 blob；不是压缩格式（或解压失败）时原样/空返回。
+//   - 非压缩：直接返回原 blob（向后兼容用原始模型构建的 DLL）
+//   - 压缩但解压失败：返回空，让上层走「模型缺失」分支，绝不把垃圾喂给 ORT
+std::vector<uint8_t> MaybeDecompress(std::vector<uint8_t> blob) {
+    if (blob.size() < 16) return blob;
+    if (memcmp(blob.data(), "XPHU", 4) != 0) return blob; // 未压缩，原样返回
+
+    uint32_t expected = 0;
+    memcpy(&expected, blob.data() + 4, 4);
+    if (expected == 0 || expected > (256u << 20)) return {}; // 明显损坏
+
+    const CompressApis &api = compress_apis();
+    if (!api.ok()) {
+        cout << "OnnxOcrEngine: ntdll 压缩 API 不可用，模型资源无法解压" << endl;
+        return {};
+    }
+
+    ULONG ws_size = 0, frag_size = 0;
+    if (api.size(kCompressFormatXpressHuff, &ws_size, &frag_size) != 0) {
+        cout << "OnnxOcrEngine: RtlGetCompressionWorkSpaceSize 失败" << endl;
+        return {};
+    }
+
+    std::vector<uint8_t> out(expected);
+    ULONG got = 0;
+    std::vector<uint8_t> ws(ws_size ? ws_size : 1);
+    LONG rc = api.decompress(kCompressFormatXpressHuff, out.data(), static_cast<ULONG>(out.size()),
+                             blob.data() + 8, static_cast<ULONG>(blob.size() - 8),
+                             &got, ws.data());
+    if (rc != 0 || got != expected) {
+        cout << "OnnxOcrEngine: 模型解压失败 rc=" << rc << " got=" << got
+             << " expected=" << expected << endl;
+        return {};
+    }
+    out.resize(got);
+    return out;
+}
+
 // 从当前 DLL 资源段加载模型 buffer（资源随 op DLL 一起编译进去）
 // 用「函数地址反查模块句柄」：不再硬编码 DLL 名，x64/x86 及任意重命名均正确。
 std::vector<uint8_t> LoadRes(int id) {
@@ -50,7 +128,7 @@ std::vector<uint8_t> LoadRes(int id) {
     if (!hg) return {};
     uint8_t *p = static_cast<uint8_t *>(LockResource(hg));
     DWORD sz = SizeofResource(h, hrs);
-    return {p, p + sz};
+    return MaybeDecompress(std::vector<uint8_t>(p, p + sz));
 }
 
 BGR crop(const BGR &s, int x0, int y0, int x1, int y1) {
