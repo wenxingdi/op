@@ -10,6 +10,7 @@
 
 #include <cstdio>
 #include <cwctype>
+#include <mutex>
 #include <random>
 #include <string>
 #include <vector>
@@ -22,6 +23,14 @@ std::mt19937 &Rng() {
     static thread_local std::mt19937 rng{std::random_device{}()};
     return rng;
 }
+// 2026-12-11 opt2：SetPath/GetPath 对 m_context->curr_path 是**非原子的 std::wstring 赋值**，
+// 两个线程对同一个 handle 并发调用会交错 realloc/free → 进程级堆损坏
+// （实测 ConcurrencyBatchTest.SameInstanceReentryIsObservable 用 --gtest_repeat 跑到第 4~6 次
+//  必崩 0xC0000374；round-1 DLL 同样崩，属**既有缺陷**而非本轮回归）。
+// 这里用一把文件级锁兜住：SetPath 属低频配置调用，串行化无性能影响，且不动 ABI/头文件。
+namespace {
+std::mutex g_path_mtx;
+}
 } // namespace
 
 std::wstring op::Op::Ver() {
@@ -29,6 +38,7 @@ std::wstring op::Op::Ver() {
 }
 
 void op::Op::SetPath(const wchar_t *path, long *ret) {
+    std::lock_guard<std::mutex> lk(g_path_mtx);
     std::wstring fpath = path;
     replacew(fpath, L"/", L"\\");
     if (fpath.find(L'\\') != std::wstring::npos && ::PathFileExistsW(fpath.data())) {

@@ -1,0 +1,135 @@
+{
+  "tag": "r2_AFTER_3",
+  "dll": "D:/AutoPro/op-master/onedll/build/nmake-x64-Release/libop/op_c_api_x64.dll",
+  "iter": 40,
+  "dict_entries": 33000,
+  "assets_seed": 20261210,
+  "results": {
+    "find_pic_single_mem": {
+      "median_ms": 2.804,
+      "min_ms": 2.279,
+      "p90_ms": 3.8457,
+      "n": 40
+    },
+    "find_pic_multi8_mem": {
+      "median_ms": 2.8469,
+      "min_ms": 2.3008,
+      "p90_ms": 3.5533,
+      "n": 40
+    },
+    "find_pic_ex_multi8_mem": {
+      "median_ms": 13.5726,
+      "min_ms": 12.3598,
+      "p90_ms": 14.8273,
+      "n": 13
+    },
+    "find_color_mem": {
+      "median_ms": 0.6012,
+      "min_ms": 0.5885,
+      "p90_ms": 0.761,
+      "n": 40
+    },
+    "find_multi_color_mem": {
+      "median_ms": 0.7095,
+      "min_ms": 0.7072,
+      "p90_ms": 0.7182,
+      "n": 40
+    },
+    "get_color_num_mem": {
+      "median_ms": 0.5513,
+      "min_ms": 0.5431,
+      "p90_ms": 0.6748,
+      "n": 40
+    },
+    "find_color_block_ex_mem": {
+      "median_ms": 7.0345,
+      "min_ms": 6.1931,
+      "p90_ms": 7.7046,
+      "n": 40
+    },
+    "find_str_mem_dict": {
+      "median_ms": 430.5691,
+      "min_ms": 428.0967,
+      "p90_ms": 435.325,
+      "n": 13
+    },
+    "ocr_dict_mem": {
+      "median_ms": 431.3894,
+      "min_ms": 425.014,
+      "p90_ms": 447.4319,
+      "n": 10
+    },
+    "ocr_onnx_mem": {
+      "median_ms": 586.4964,
+      "min_ms": 575.4652,
+      "p90_ms": 592.7174,
+      "n": 10
+    },
+    "cv_from_buffer_1600x900": {
+      "median_ms": 4.0819,
+      "min_ms": 3.109,
+      "p90_ms": 4.5543,
+      "n": 13
+    },
+    "cv_resize_h_1600x900": {
+      "median_ms": 0.3176,
+      "min_ms": 0.2178,
+      "p90_ms": 0.4753,
+      "n": 40
+    },
+    "cv_threshold_h_1600x900": {
+      "median_ms": 0.0057,
+      "min_ms": 0.0055,
+      "p90_ms": 0.0061,
+      "n": 40
+    },
+    "cv_cvt_color_h_1600x900": {
+      "median_ms": 0.4717,
+      "min_ms": 0.3454,
+      "p90_ms": 0.7355,
+      "n": 40
+    },
+    "cv_min_max_loc_h_1600x900": {
+      "median_ms": 0.0031,
+      "min_ms": 0.003,
+      "p90_ms": 0.0034,
+      "n": 40
+    },
+    "cv_split_merge_1600x900": {
+      "median_ms": 4.1173,
+      "min_ms": 3.0507,
+      "p90_ms": 4.994,
+      "n": 13
+    },
+    "cv_imread_bmp_1600x900": {
+      "median_ms": 4.4938,
+      "min_ms": 3.3397,
+      "p90_ms": 5.291,
+      "n": 40
+    },
+    "cv_match_template_screen": {
+      "median_ms": 48.3835,
+      "min_ms": 46.9096,
+      "p90_ms": 49.285,
+      "n": 10
+    },
+    "capture_screen_bmp": {
+      "median_ms": 15.4393,
+      "min_ms": 11.9843,
+      "p90_ms": 19.7912,
+      "n": 10
+    },
+    "enum_window_super_all": {
+      "median_ms": 0.0476,
+      "min_ms": 0.0466,
+      "p90_ms": 0.052,
+      "n": 13
+    },
+    "enum_window_by_process_id_self": {
+      "median_ms": 0.3011,
+      "min_ms": 0.2993,
+      "p90_ms": 0.3077,
+      "n": 13
+    }
+  }
+}

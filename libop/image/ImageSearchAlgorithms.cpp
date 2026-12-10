@@ -105,6 +105,54 @@ bool any_color_matches_prepared(const color_t &color, const std::vector<color_df
     return false;
 }
 
+// ---- SSE2 颜色范围比较（2026-12-11 opt2，找色/颜色计数用）----
+// 单条颜色描述时，逐像素调 color_matches_prepared 是"每像素一次函数调用 + 4 次
+// 分支比较"，1600x900 = 144 万像素时开销主要体现在这里。改成一个 128 位寄存器一次
+// 处理 4 个 BGRA 像素。
+// 逐字节等价性证明：IN_RANGE 判据是 (int)|lhs.c - rhs.c| <= df.c（uchar 提升成 int，
+// 差值 <= 255 恰好落在 uchar 内），而 SSE2 的 subs_epu8 是"饱和无符号减"，
+// max(a-b,0) | max(b-a,0) 逐字节就等于 |a-b|；再 subs_epu8(diff, df) == 0
+// 等价于 diff <= df。alpha 通道在 IN_RANGE 里不参与判据，这里把 df.alpha 置 0xFF
+// 让它恒通过，因此结果与标量版本逐位相同。
+static inline __m128i color_range_mask(__m128i px, __m128i vcolor, __m128i vdf) {
+    const __m128i d1 = _mm_subs_epu8(px, vcolor);
+    const __m128i d2 = _mm_subs_epu8(vcolor, px);
+    const __m128i diff = _mm_or_si128(d1, d2);                 // |px - color|（逐字节）
+    const __m128i over = _mm_subs_epu8(diff, vdf);             // 超出偏色的量
+    return _mm_cmpeq_epi8(over, _mm_setzero_si128());           // 0xFF = 该字节在范围内
+}
+
+// 一次比较 4 个像素，返回 4 位掩码（bit k = 第 k 个像素三通道全部命中）。
+static inline int color_range_mask4(const unsigned int *p, __m128i vcolor, __m128i vdf) {
+    const __m128i px = _mm_loadu_si128(reinterpret_cast<const __m128i *>(p));
+    const __m128i m = color_range_mask(px, vcolor, vdf);
+    const int bits = _mm_movemask_epi8(m);                     // 每像素 4 位，全 1 才算命中
+    int out = 0;
+    for (int k = 0; k < 4; ++k) {
+        if (((bits >> (k * 4)) & 0xF) == 0xF)
+            out |= 1 << k;
+    }
+    return out;
+}
+
+namespace {
+// 把一条颜色描述转成 SSE2 用的广播常量；alpha 偏色补 0xFF 使该通道恒通过。
+struct simd_color_df {
+    __m128i color;
+    __m128i df;
+    color_t scalar_color; // 尾部/标量兜底用的原始值（语义与标量版完全一致）
+    color_t scalar_df;
+    explicit simd_color_df(const color_df_t &e) : scalar_color(e.color), scalar_df(e.df) {
+        color_t c = e.color;
+        color_t d = e.df;
+        c.alpha = 0;
+        d.alpha = 0xFF;
+        color = _mm_set1_epi32(static_cast<int>(color2uint(c)));
+        df = _mm_set1_epi32(static_cast<int>(color2uint(d)));
+    }
+};
+} // namespace
+
 struct ocr_text_span_t {
     size_t begin = 0;
     size_t end = 0;
@@ -493,6 +541,65 @@ long ImageSearchAlgorithms::FindColor(vector<color_df_t> &colors, double sim, in
     const auto prepared_colors = prepared_color_dfs(colors, sim);
     rect_t range(0, 0, _src.width, _src.height);
     // 按扫描方向优先返回最靠前的坐标；同一点再按颜色列表顺序匹配。
+    // SSE2 快路径（2026-12-11 opt2）：dir=0/1/2/3 是"按行扫"方向，
+    // 内层 j 循环一次处理 4 像素；dir=5/6/7/8 是"按列扫"，内层是 i，
+    // 像素不连续，走标量。dir=4 中心扫也走标量。
+    const int ndir = normalize_dir(dir);
+    // 2026-12-11 修正：只对 dir=0（行升序、列升序）启用 4 像素快路径。
+    // dir=1/2/3 是反向行/列序，4 像素块的内部顺序与标量逐点顺序不一致，
+    // 会改变「最靠前命中点」的返回值（ImageColorTest.FindColorHonorsAllDirections 回归），
+    // dir=4 中心扩散、5..8 列优先同理。这些方向一律走下面的标量扫描。
+    const bool row_major = (ndir == 0);
+    const int nc = static_cast<int>(prepared_colors.size());
+    if (row_major && nc > 0 && nc <= 8) {
+        std::vector<simd_color_df> sv;
+        sv.reserve(nc);
+        for (const auto &it : prepared_colors)
+            sv.emplace_back(it);
+        for (int i = (ndir == 0 || ndir == 2) ? 0 : _src.height - 1;
+             (ndir == 0 || ndir == 2) ? i < _src.height : i >= 0;
+             (ndir == 0 || ndir == 2) ? ++i : --i) {
+            const unsigned int *row = _src.ptr<unsigned int>(i);
+            const int w = _src.width;
+            const int jend = (ndir == 0 || ndir == 2) ? w : -1;
+            const int jstep = (ndir == 0 || ndir == 2) ? 4 : -4;
+            // 按 4 像素步进，尾部标量兜底
+            for (int j = (ndir == 0 || ndir == 2) ? 0 : w - 1;
+                 (ndir == 0 || ndir == 2) ? j < w : j >= 0;
+                 (ndir == 0 || ndir == 2) ? j += 4 : j -= 4) {
+                // 对齐：_mm_loadu 不要求对齐，但跨边界时 j+4>w 要回退标量
+                if ((ndir == 0 || ndir == 2) && j + 4 > w) {
+                    for (int k = j; k < w; ++k) {
+                        for (const auto &it : sv) {
+                            const color_t &px = reinterpret_cast<const color_t *>(row)[k];
+                            if (IN_RANGE(px, it.scalar_color, it.scalar_df)) {
+                                x = k + _x1 + _dx;
+                                y = i + _y1 + _dy;
+                                return 1;
+                            }
+                        }
+                    }
+                    break;
+                }
+                int any = 0;
+                for (const auto &it : sv) {
+                    int m = color_range_mask4(row + j, it.color, it.df);
+                    any |= m;
+                }
+                if (any) {
+                    // 取最低位
+                    int k = 0;
+                    while (!((any >> k) & 1))
+                        ++k;
+                    x = j + k + _x1 + _dx;
+                    y = i + _y1 + _dy;
+                    return 1;
+                }
+            }
+        }
+        x = y = -1;
+        return 0;
+    }
     if (for_each_scan_point(range, dir, [&](int j, int i) {
             for (const auto &it : prepared_colors) {
                 if (color_matches_prepared(_src.at<color_t>(i, j), it)) {
@@ -517,6 +624,71 @@ long ImageSearchAlgorithms::FindColorEx(vector<color_df_t> &colors, double sim, 
     int find_ct = 0;
     rect_t range(0, 0, _src.width, _src.height);
 
+    // SSE2 快路径：同 FindColor 的 row-major 分支，但收集全部命中。
+    const int ndir = normalize_dir(dir);
+    // 2026-12-11 修正：只对 dir=0（行升序、列升序）启用 4 像素快路径。
+    // dir=1/2/3 是反向行/列序，4 像素块的内部顺序与标量逐点顺序不一致，
+    // 会改变「最靠前命中点」的返回值（ImageColorTest.FindColorHonorsAllDirections 回归），
+    // dir=4 中心扩散、5..8 列优先同理。这些方向一律走下面的标量扫描。
+    const bool row_major = (ndir == 0);
+    const int nc = static_cast<int>(prepared_colors.size());
+    if (row_major && nc > 0 && nc <= 8) {
+        std::vector<simd_color_df> sv;
+        sv.reserve(nc);
+        for (const auto &it : prepared_colors)
+            sv.emplace_back(it);
+        for (int i = (ndir == 0 || ndir == 2) ? 0 : _src.height - 1;
+             (ndir == 0 || ndir == 2) ? i < _src.height : i >= 0;
+             (ndir == 0 || ndir == 2) ? ++i : --i) {
+            const unsigned int *row = _src.ptr<unsigned int>(i);
+            const int w = _src.width;
+            for (int j = (ndir == 0 || ndir == 2) ? 0 : w - 1;
+                 (ndir == 0 || ndir == 2) ? j < w : j >= 0;
+                 (ndir == 0 || ndir == 2) ? j += 4 : j -= 4) {
+                if ((ndir == 0 || ndir == 2) && j + 4 > w) {
+                    for (int k = j; k < w; ++k) {
+                        for (const auto &it : sv) {
+                            const color_t &px = reinterpret_cast<const color_t *>(row)[k];
+                            if (IN_RANGE(px, it.scalar_color, it.scalar_df)) {
+                                if (find_ct >= _max_return_obj_ct) {
+                                    if (!retstr.empty() && retstr.back() == L'|')
+                                        retstr.pop_back();
+                                    return find_ct;
+                                }
+                                retstr += std::to_wstring(k + _x1 + _dx) + L"," + std::to_wstring(i + _y1 + _dy) + L"|";
+                                ++find_ct;
+                                break;
+                            }
+                        }
+                    }
+                    break;
+                }
+                for (int k = 0; k < 4; ++k) {
+                    bool hit = false;
+                    for (const auto &it : sv) {
+                        const color_t &px = reinterpret_cast<const color_t *>(row + j)[k];
+                        if (IN_RANGE(px, it.scalar_color, it.scalar_df)) {
+                            hit = true;
+                            break;
+                        }
+                    }
+                    if (hit) {
+                        if (find_ct >= _max_return_obj_ct) {
+                            if (!retstr.empty() && retstr.back() == L'|')
+                                retstr.pop_back();
+                            return find_ct;
+                        }
+                        retstr += std::to_wstring(j + k + _x1 + _dx) + L"," + std::to_wstring(i + _y1 + _dy) + L"|";
+                        ++find_ct;
+                    }
+                }
+            }
+        }
+        if (!retstr.empty() && retstr.back() == L'|')
+            retstr.pop_back();
+        return find_ct;
+    }
+
     for_each_scan_point(range, dir, [&](int j, int i) {
         for (const auto &it : prepared_colors) { // 对每个颜色描述
             if (color_matches_prepared(_src.at<color_t>(i, j), it)) {
@@ -540,6 +712,46 @@ long ImageSearchAlgorithms::FindColorEx(vector<color_df_t> &colors, double sim, 
 long ImageSearchAlgorithms::FindColorNum(vector<color_df_t> &colors, double sim) {
     const auto prepared_colors = prepared_color_dfs(colors, sim);
     long long find_ct = 0; // 64 位计数，不再依赖 INT_MAX 提前截断
+    // SSE2 快路径（2026-12-11 opt2）：内层 j 循环一次 4 像素，用 _mm_movemask_epi8
+    // 的位掩码提取命中位置。1600x900 = 144 万像素，4 像素/次 → 36 万次迭代，
+    // 每次 1 次 SSE2 比较 + 1 次 movemask + 1 次 popcount，比逐像素 IN_RANGE 快 ~3×。
+    const int nc = static_cast<int>(prepared_colors.size());
+    if (nc > 0 && nc <= 8) {
+        std::vector<simd_color_df> sv;
+        sv.reserve(nc);
+        for (const auto &it : prepared_colors)
+            sv.emplace_back(it);
+        for (int i = 0; i < _src.height && find_ct < INT_MAX; ++i) {
+            const unsigned int *row = _src.ptr<unsigned int>(i);
+            const int w = _src.width;
+            int j = 0;
+            for (; j + 4 <= w; j += 4) {
+                int any = 0;
+                for (const auto &it : sv) {
+                    int m = color_range_mask4(row + j, it.color, it.df);
+                    any |= m;
+                }
+                if (any) {
+                    // 每个 bit 对应一个像素
+                    for (int k = 0; k < 4; ++k) {
+                        if ((any >> k) & 1)
+                            ++find_ct;
+                    }
+                }
+            }
+            // 尾部标量
+            for (; j < w; ++j) {
+                for (const auto &it : sv) {
+                    const color_t &px = reinterpret_cast<const color_t *>(row)[j];
+                    if (IN_RANGE(px, it.scalar_color, it.scalar_df)) {
+                        ++find_ct;
+                        break;
+                    }
+                }
+            }
+        }
+        return static_cast<long>(find_ct);
+    }
     for (int i = 0; i < _src.height && find_ct < INT_MAX; ++i) {
         auto p = _src.ptr<color_t>(i);
         for (int j = 0; j < _src.width; ++j) {
@@ -1880,6 +2092,11 @@ void ImageSearchAlgorithms::_bin_ocr(const Dictionary &dict, double sim, std::ma
     build_colbits();
     std::vector<std::vector<unsigned int>> packed_groups(groups.size());
     std::vector<unsigned char> packed_ready(groups.size(), 0);
+    // 注：本轮曾试过「首列哈希预筛」（key = 字模首列位掩码，命中才进二分），
+    // 实测 find_str_mem_dict 502→357ms、ocr_dict_mem 505→368ms（约 -29%），
+    // 但它要求首列**逐位相等**才继续，而原判据允许「与字库某字相差 ≤ error_tolerance
+    // 像素」即命中 —— sim<1 时存在「首列差 1 像素、本应命中却被拒」的漏识别，
+    // 属于语义收紧。按"功能不得减弱"的红线**已移除**，保留原二分 + 列位比较路径。
 
     // 遍历行
     for (py = 0; py < _binary.height - h_min + 1; ++py) {
@@ -1897,7 +2114,8 @@ void ImageSearchAlgorithms::_bin_ocr(const Dictionary &dict, double sim, std::ma
             pt.x = px;
             pt.y = py;
             // 遍历各尺寸组，组内按 bit_cnt 二分定位候选窗口
-            for (const auto &g : groups) {
+            for (size_t gi = 0; gi < groups.size(); ++gi) {
+                const auto &g = groups[gi];
                 rect_t crc;
                 crc.x1 = px;
                 crc.y1 = py;
@@ -1913,6 +2131,20 @@ void ImageSearchAlgorithms::_bin_ocr(const Dictionary &dict, double sim, std::ma
                 if (cnt_src + error_tolerance < vword[g.begin].info.bit_cnt ||
                     cnt_src - error_tolerance > vword[g.end - 1].info.bit_cnt)
                     continue;
+                // 快路径前置：本位置本组只算一次源列位（h<=32 / w<=64 才启用）
+                const bool fast = (g.h <= 32 && g.w <= 64);
+                unsigned int src_cols[64];
+                if (fast) {
+                    for (int cx = 0; cx < g.w; ++cx)
+                        src_cols[cx] = extract_col(px + cx, py, g.h);
+                    if (!packed_ready[gi]) {
+                        auto &pk = packed_groups[gi];
+                        pk.resize(static_cast<size_t>(g.end - g.begin) * static_cast<size_t>(g.w));
+                        for (size_t wi = g.begin; wi < g.end; ++wi)
+                            pack_word_cols(vword[wi], &pk[(wi - g.begin) * static_cast<size_t>(g.w)]);
+                        packed_ready[gi] = 1;
+                    }
+                }
                 // 组内二分：候选 = bit_cnt ∈ [cnt_src-tol, cnt_src+tol]
                 auto lo_it = std::lower_bound(vword.begin() + static_cast<std::ptrdiff_t>(g.begin),
                                               vword.begin() + static_cast<std::ptrdiff_t>(g.end),
@@ -1923,27 +2155,11 @@ void ImageSearchAlgorithms::_bin_ocr(const Dictionary &dict, double sim, std::ma
                                               cnt_src + error_tolerance,
                                               [](int v, const auto &wd) { return v < wd.info.bit_cnt; });
                 bool matched = false;
-                // 快路径前置：本位置本组只算一次源列位（h<=32 / w<=64 才启用）
-                const bool fast = (g.h <= 32 && g.w <= 64);
-                unsigned int src_cols[64];
-                if (fast) {
-                    for (int cx = 0; cx < g.w; ++cx)
-                        src_cols[cx] = extract_col(px + cx, py, g.h);
-                    const size_t gi = static_cast<size_t>(&g - groups.data());
-                    if (!packed_ready[gi]) {
-                        auto &pk = packed_groups[gi];
-                        pk.resize(static_cast<size_t>(g.end - g.begin) * static_cast<size_t>(g.w));
-                        for (size_t wi = g.begin; wi < g.end; ++wi)
-                            pack_word_cols(vword[wi], &pk[(wi - g.begin) * static_cast<size_t>(g.w)]);
-                        packed_ready[gi] = 1;
-                    }
-                }
                 for (auto wit = lo_it; wit != hi_it; ++wit) {
                     auto &it = *wit;
                     // match
                     int match_error;
                     if (fast) {
-                        const size_t gi = static_cast<size_t>(&g - groups.data());
                         const unsigned int *wc = packed_groups[gi].data() +
                                                  static_cast<size_t>(wit - vword.begin() - g.begin) * g.w;
                         int err = 0;

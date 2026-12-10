@@ -43,6 +43,10 @@ class GdiCapture : public ICaptureBackend {
     int _cached_bmp_h = 0;
     // 取一张 w*h 的兼容位图并选进 _hmdc；尺寸与缓存一致时直接复用。
     bool acquire_capture_bitmap(int w, int h);
+    // 说明（2026-12-11 opt2）：曾试验过「BitBlt 直接落进顶向下 DIB 节」以省掉 GetDIBits。
+    // 实测 1366x768：BitBlt->兼容位图 13.65ms + GetDIBits 0.39ms = 14.04ms，
+    // 而 BitBlt->DIBSection 单步就要 14.08ms —— 并不更优，故整条 DIB 节分支连同
+    // acquire_dib_section/release_dib_section 已删除，避免几百行死代码。
     // bytearray temp_src;
     void release_device_context();
     // 帧头写入已收拢到基类 writeFrameInfo（原私有 fmtFrameInfo 三后端重复实现）。

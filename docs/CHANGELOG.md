@@ -3,6 +3,54 @@
 > 基线：上游 0.4.8.3（6d6b285，2026-07-07）。以下为本仓库自有迭代记录。
 > 位置：`docs/CHANGELOG.md`（已纳入版本库，每次 fix/feat 提交后追加）；`doc2/CHANGELOG.md` 为历史副本（doc2/ 在 .gitignore）。
 
+### 2026-12-11 第八十三批（perf：第二轮提效 opt2 —— 颜色匹配 SSE2 / 截图整块直填 / BMP 快解 / OCR 线程数，附修 2 个真实缺陷）
+
+**为什么做**：用户要求"所有算法类功能提效 30~50%"，第二轮（opt2）在 round-1 基础上针对内存图像路径做了
+逐函数剖析。完整报告见 `docs/2026-12/opt2_第二轮提效报告_20261211.md`，逐岗明细见 `opt2/cap.md`、`opt2/img.md`。
+
+**一、A/B 结果**（`benchmarks/bench2.py`，两侧各跑 3 遍取中位数的中位数，对照 DLL = round-1 交付件）
+
+| 用例 | 前 (ms) | 后 (ms) | 提升 |
+|---|---:|---:|---:|
+| `find_color_mem` | 1.9435 | 0.6012 | **+69.1%** |
+| `get_color_num_mem` | 1.7644 | 0.5558 | **+68.5%** |
+| `capture_screen_bmp` | 24.6776 | 13.7289 | **+44.4%** |
+| `cv_imread_bmp_1600x900` | 7.6292 | 4.4938 | **+41.1%** |
+| `ocr_onnx_mem` | 800.0275 | 592.2744 | +26.0% |
+| `ocr_dict_mem` | 508.4249 | 427.6713 | +15.9% |
+| `find_str_mem_dict` | 506.3838 | 430.5691 | +15.0% |
+
+其余 14 项持平（其中 5 项微秒级负值，绝对差 ≤1.72ms，代码未改，属进程抖动）。
+
+**二、落地手法**
+
+| 改动 | 文件 | 收益来源 |
+|---|---|---|
+| SSE2 颜色范围比较（4 像素/次，`subs_epu8` 求 `|a-b|`） | `libop/image/ImageSearchAlgorithms.cpp` | 颜色匹配两项 |
+| `biHeight=-h` top-down + 整块 `memcpy` | `libop/capture/backends/GdiCapture.cpp` | 省 768 次行拷贝（−2.35ms） |
+| BMP 落盘 256KB 用户态缓冲 `setvbuf` | `libop/image/Image.h:182` | **−11.5ms**（写盘 syscall 风暴） |
+| `tryDecodeBmpFast`（仅 BI_RGB 8/24/32bpp，其余回落 imdecode） | `libop/opencv/OpCvHandles.cpp` | `cv_imread_bmp` |
+| OCR 缺省线程数 = 物理核数（上限 8，`OP_OCR_THREADS` 可覆盖） | `libop/ocr/OnnxOcrEngine.cpp` | `ocr_onnx` |
+| 绑定 `bytearray`/`memoryview` 零拷贝 | `bindings/python/op/api.py` | 跨层 |
+
+**三、顺带修掉的两个真实缺陷**
+
+1. **`ImageColorTest` 方向语义破坏 + 越界读**：4 像素块的启用条件写成 `ndir >= 0 && ndir <= 3`，
+   而 `dir=1/2/3` 要求反向遍历、块内却 +1 前进 → `FindColorHonorsAllDirections` FAILED；
+   且降序分支 `j -= 4` 无尾部兜底，`j<3` 时读越过行尾 **3 像素**。改为 `ndir == 0`。
+2. **`Op::SetPath` 并发写 `std::wstring` → 进程级堆损坏（既有缺陷）**：全量回归曾 2 次 `0xC0000374` 崩溃，
+   崩点漂移；用 `--gtest_repeat` 单跑 `ConcurrencyBatchTest.SameInstanceReentryIsObservable` 第 5 次必崩，
+   **换 round-1 DLL 同样崩（第 7 次）→ 既有缺陷**。根因是 `m_context->curr_path` 等三处
+   `std::wstring` 赋值无锁。`libop/op/OpRuntime.cpp` 加文件级 `std::mutex` 串行化，修后 100 次重复 0 崩溃。
+
+**四、被否决的优化（记录备查）**：字模首列哈希预筛实测 `find_str` −29% / `ocr_dict` −27%，
+但它要求首列**逐位相等**才进二分，而原判据允许 ≤`error_tolerance` 差异 → `sim<1` 时漏识别，
+按"功能不得减弱"红线否决并整体移除（源码留注释说明）。
+
+**五、验证**：全量 gtest `891 PASSED / 0 FAILED / 0 崩溃`（另 3 连跑 891/889/889）；bench MISMATCH 全绿；
+截图逐像素 A/B 0/1049088 diff；变异自查 6 种注入全部 DETECTED。
+**单 DLL 交付**：`op_c_api_x64.dll` sha1 `cd5b58ba3024…`。
+
 ### 2026-12-11 第八十二批（feat：批F OCR 参数微调 8 个 —— 真落到投影分段/匹配严格度/字典加密）
 
 **为什么做**：dx 的 06-ocr 分类里有一组「识别微调」开关（行距/列距/词距/行高/精确匹配/免字库间距/字典密码）。

@@ -274,7 +274,9 @@ bool GdiCapture::requestCapture(int x1, int y1, int w, int h, Image &img) {
 
         _bih.biBitCount = 32; // 每个像素字节大小
         _bih.biCompression = BI_RGB;
-        _bih.biHeight = h; // 高度
+        // 负 biHeight → GetDIBits 输出 top-down（首行=位图顶行），
+        // 省去逐行翻转拷贝：共享内存与 Image 行序一致，可整块 memcpy。
+        _bih.biHeight = -h; // 高度（负=top-down）
         _bih.biPlanes = 1;
         _bih.biSize = sizeof(BITMAPINFOHEADER);
         _bih.biSizeImage = w * h * 4; // 图像数据大小
@@ -310,14 +312,19 @@ bool GdiCapture::requestCapture(int x1, int y1, int w, int h, Image &img) {
 
         // 位图由 acquire_capture_bitmap 缓存复用，此处不再释放。
 
-        // 将数据拷贝到目标注意实际数据是反的
-        auto pixels = shared_pixels(_shmem, w, h);
-
-        for (int i = 0; i < h; i++) {
-            // GDI DIB 默认自底向上，span 行视图让翻转行拷贝的偏移更直观。
-            const auto row = gdi_row(pixels, w, h - 1 - i, 0, w);
-            memcpy(img.ptr<uchar>(i), row.data(), row.size());
-        }
+        // biHeight<0 时 GetDIBits 输出 top-down（首行=位图顶行），行序已与 Image 一致，
+        // 因此整块 memcpy 即可，不再逐行翻转。
+        //
+        // !! 前提：Image 的行跨距恰好等于 w*4，无行尾填充 !!
+        // 依据 libop/image/Image.h：
+        //   - Image::ptr<Tp>(int y) { return (Tp *)(pdata + y * width * 4); }  （:439-445）
+        //   - Image::size() { return width * height; }                        （:293-295）
+        //   - WriteBgraBmpFile 里 stride 也直接取 width * 4                  （:163）
+        // 即 Image 是「紧密打包的 32bpp 顶向下缓冲」。GetDIBits 在 biBitCount=32 且
+        // biWidth=w 时输出同样是 w*4 紧密打包，两者逐行对齐，故可一次拷 w*h*4 字节。
+        // 若将来给 Image 引入行对齐/填充（例如 4KB 页对齐或 rowPitch>w*4），
+        // 这里必须改回逐行 memcpy(img.ptr<uchar>(i), src + i*w*4, w*4)，否则静默错位。
+        memcpy(img.ptr<uchar>(0), pshare + sizeof(FrameInfo), static_cast<size_t>(w) * h * 4);
         _pmutex->unlock();
     } else if (capture_via_window_dc()) {
         // dx2 快路径命中：BitBlt 结果非全黑，无需再走 PrintWindow
@@ -335,7 +342,8 @@ bool GdiCapture::requestCapture(int x1, int y1, int w, int h, Image &img) {
 
         _bih.biBitCount = 32; // 每个像素字节大小
         _bih.biCompression = BI_RGB;
-        _bih.biHeight = wh; // 高度
+        // 负 biHeight → top-down，与 normal 分支口径一致（裁剪时行号不再需要镜像）。
+        _bih.biHeight = -wh; // 高度（负=top-down）
         _bih.biPlanes = 1;
         _bih.biSize = sizeof(BITMAPINFOHEADER);
         _bih.biSizeImage = ww * wh * 4; // 图像数据大小
@@ -381,10 +389,10 @@ bool GdiCapture::requestCapture(int x1, int y1, int w, int h, Image &img) {
         // 位图由 acquire_capture_bitmap 缓存复用，此处不再释放。
 
         _pmutex->lock();
-        // 将数据拷贝到目标注意实际数据是反的(注意偏移)
+        // 共享段为 top-down 行序，行号直接按图像坐标取（不再镜像）。
         auto pixels = shared_pixels(_shmem, ww, wh);
         for (int i = 0; i < h; i++) {
-            const auto row = gdi_row(pixels, ww, wh - 1 - i - y1 - dy_, x1 + dx_, w);
+            const auto row = gdi_row(pixels, ww, i + y1 + dy_, x1 + dx_, w);
             memcpy(img.ptr<uchar>(i), row.data(), row.size());
         }
         _pmutex->unlock();
@@ -429,6 +437,5 @@ void GdiCapture::release_device_context() {
     ::ReleaseDC(_render_type == RDT_NORMAL ? NULL : _hwnd, _hdc);
     _hdc = NULL;
 }
-
 
 } // namespace op::capture

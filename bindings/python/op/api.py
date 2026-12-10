@@ -1853,9 +1853,21 @@ class Op:
         keep = None
         ptr = self._as_void_p(data)
         if ptr is None and isinstance(data, (bytes, bytearray, memoryview)):
-            raw = bytes(data)
-            keep = (ctypes.c_char * len(raw)).from_buffer_copy(raw)
-            ptr = ctypes.cast(keep, ctypes.c_void_p)
+            if isinstance(data, bytes):
+                # bytes 不可变，from_buffer 会抛 TypeError；用 c_char_p 零拷贝取指针。
+                # C 侧 matFromBuffer 内部 .clone() 深拷贝，指针只需在本次调用期间有效。
+                keep = ctypes.c_char_p(data)
+                ptr = ctypes.cast(keep, ctypes.c_void_p)
+            else:
+                # bytearray / memoryview：尝试 from_buffer 零拷贝。
+                # memoryview 若来自 bytes 则只读，from_buffer 会失败，退化为 bytes 路径。
+                try:
+                    keep = ctypes.c_char.from_buffer(data)
+                    ptr = ctypes.c_void_p(ctypes.addressof(keep))
+                except TypeError:
+                    raw = bytes(data)
+                    keep = ctypes.c_char_p(raw)
+                    ptr = ctypes.cast(keep, ctypes.c_void_p)
         if ptr is None:
             return 0
         h = int(
@@ -1864,7 +1876,7 @@ class Op:
             )
             or 0
         )
-        del keep  # 深拷贝已完成，缓冲可以走
+        del keep  # C 侧已 .clone() 深拷贝，指针可以释放
         return h
 
     def cv_clone(self, img: int) -> int:

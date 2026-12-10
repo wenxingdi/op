@@ -9,6 +9,7 @@
 #include "../onnx/DmlEp.h"
 #include <onnxruntime_cxx_api.h>
 #include <windows.h>
+#include <thread>
 #include <memory>
 #include <vector>
 #include <string>
@@ -18,6 +19,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <sstream>
+#include <map>
 #include <iostream>
 #include <thread>
 
@@ -694,133 +696,153 @@ public:
     bool rec_images(const std::vector<BGR> &rois, std::vector<std::string> &texts,
                     std::vector<float> &confs, std::vector<std::vector<CharSpan>> *char_spans = nullptr) {
         const int RH = 48;
-        const int RW_MIN = 320;   // 基线宽度（6.67:1），短行不变
-        const int RW_MAX = 960;   // 上限：与 det 的 960 限制对齐，避免超长行吃满内存
-        const int RW_ALIGN = 32;  // 与 det 输入对齐习惯一致，便于 ORT 走优化 kernel
+        // 基线宽度（6.67:1）。历史上批量路径把所有行 pad 到「全批最宽行」，
+        // 短行被零填到 416；单行路径 rec_image 则是 max(320, align32(tw))。
+        // 分桶后批量路径与单行路径口径一致。OP_OCR_RW_MIN 可下调（A/B 用）。
+        const int RW_MIN = [] {
+            const char *s = std::getenv("OP_OCR_RW_MIN");
+            int v = s ? std::atoi(s) : 0;
+            if (v < 32) v = 320;
+            if (v > 960) v = 960;
+            return v;
+        }();
+        const int RW_MAX = 960;   // 上限：与 det 的 960 限制对齐
+        const int RW_ALIGN = 32;  // 与 det 输入对齐习惯一致
+        const int BUCKET_ALIGN = 32; // 与 RW_ALIGN 一致：桶宽只按 32 对齐，不额外放大
         const size_t N = rois.size();
         texts.assign(N, std::string());
         confs.assign(N, 0.0f);
         if (char_spans) char_spans->assign(N, {});
         if (N == 0) return true;
-        // 先算本批动态 RW：取各 ROI 所需宽度（按 RH=48 等比缩放后的 ceil）的最大值
-        int RW = RW_MIN;
-        for (size_t n = 0; n < N; ++n) {
-            const BGR &roi = rois[n];
-            if (roi.h <= 0) continue;
-            const double want = std::ceil(double(RH) * double(roi.w) / double(roi.h));
-            const int aligned = int(std::ceil(want / RW_ALIGN) * RW_ALIGN);
-            if (aligned > RW) RW = aligned;
-        }
-        if (RW > RW_MAX) RW = RW_MAX;
-        if (RW < RW_MIN) RW = RW_MIN;
-        std::vector<float> rin(size_t(3) * RH * RW * N, 0.0f);
-        std::vector<int> widths(N, 0); // each line's own resized width tw (P0 char mapping)
+
+        // 每行的理想宽 tw：与旧实现逐字符一致（ceil(48*w/h)），送进模型的文字区域不变。
+        std::vector<int> widths(N, 0);
         for (size_t n = 0; n < N; ++n) {
             const BGR &roi = rois[n];
             float ratio = roi.h > 0 ? float(roi.w) / roi.h : 1.0f;
-            int tw = int(std::ceil(48.0f * ratio));
-            if (tw > RW) tw = RW;
-            widths[n] = tw;
-            BGR rs = resize_bilinear(roi, RH, tw);
-            float *dst = rin.data() + size_t(3) * RH * RW * n;
-            for (int c = 0; c < 3; ++c) {
-                int src = 2 - c; // RGB 顺序（PP-OCR rec 约定）
-                for (int y = 0; y < RH; ++y)
-                    for (int x = 0; x < tw; ++x) {
-                        float v = rs.at(y, x)[src] / 255.0f;
-                        v = (v - 0.5f) / 0.5f; // rec 归一化：[-1,1]
-                        dst[size_t(c) * RH * RW + size_t(y) * RW + x] = v;
-                    }
+            widths[n] = int(std::ceil(48.0f * ratio));
+        }
+
+        // 分桶推理（opt2 实验，**默认关闭**）：旧实现把所有行统一零填充到「全批最宽行」
+        // 的宽度（本批 15 行理想宽合计 2588，却统一 pad 到 416，合计 6240，约 2.4× 算力
+        // 花在零上）。按宽度分桶可省这部分算力，实测 ~-13%（535ms vs 615ms 同线程档）。
+        //
+        // ⚠ 但不能作为缺省：分桶把「1 批 15 行」拆成「2 批」，rec 张量的 N 维变了，
+        // ONNX Runtime 的 conv/CTC 浮点归约顺序随之改变，实测同一张图的返回串出现
+        //   - conf 末位漂移（最大 2.3e-3，如某行 0.99919 -> 0.99694）
+        //   - 一处 1px 边界位移（chars[3].x2 / chars[4].x1 32 -> 31）
+        // 文本与行框(box)数组完全一致，但 OCR 返回串是用户直接消费的契约，故按硬红线
+        // 缺省禁用。保留为可选实验路径：OP_OCR_BUCKET=1 打开。
+        std::map<int, std::vector<size_t>> buckets;
+        const bool do_bucket = [] {
+            const char *s = std::getenv("OP_OCR_BUCKET");
+            return s && s[0] == '1';
+        }();
+        if (!do_bucket) {
+            int RW = RW_MIN;
+            for (size_t n = 0; n < N; ++n) {
+                const BGR &roi = rois[n];
+                if (roi.h <= 0) continue;
+                const double want = std::ceil(double(RH) * double(roi.w) / double(roi.h));
+                const int aligned = int(std::ceil(want / RW_ALIGN) * RW_ALIGN);
+                if (aligned > RW) RW = aligned;
+            }
+            if (RW > RW_MAX) RW = RW_MAX;
+            if (RW < RW_MIN) RW = RW_MIN;
+            for (size_t n = 0; n < N; ++n) buckets[RW].push_back(n);
+        } else {
+            for (size_t n = 0; n < N; ++n) {
+                int tw = widths[n];
+                if (tw > RW_MAX) tw = RW_MAX;
+                int brw = int(std::ceil(double(tw) / double(BUCKET_ALIGN)) * double(BUCKET_ALIGN));
+                if (brw < RW_MIN) brw = RW_MIN;
+                if (brw > RW_MAX) brw = RW_MAX;
+                buckets[brw].push_back(n);
             }
         }
-        std::vector<int64_t> rshape = {int64_t(N), 3, RH, RW};
-        std::vector<float> rout;
-        std::vector<int64_t> roshape;
-        ++m_prof.rec_calls;
-        m_prof.rec_width = RW; // P2 dynamic width is worth exposing in profile
-        if (!ort_run(*rec, rin, rshape, rout, roshape, m_prof_on ? &m_prof.rec_ms : nullptr,
-                     m_prof_on ? &m_prof.runs_failed : nullptr))
-            return false;
-        if (roshape.size() != 3 || roshape[0] != int64_t(N)) return false;
-        const size_t per = size_t(roshape[1]) * size_t(roshape[2]); // 每行输出 {T,C} 或 {C,T}
-        const int T = int(std::min(roshape[1], roshape[2]));
-        for (size_t n = 0; n < N; ++n) {
-            if (char_spans) {
-                texts[n] = ctc_greedy(rout.data() + per * n, {1, roshape[1], roshape[2]}, keys,
+
+        long max_rw = 0;
+        for (auto &kv : buckets) {
+            const int brw = kv.first;
+            const std::vector<size_t> &idx = kv.second;
+            const size_t B = idx.size();
+            if (long(brw) > max_rw) max_rw = long(brw);
+
+            std::vector<float> rin(size_t(3) * RH * brw * B, 0.0f);
+            for (size_t bi = 0; bi < B; ++bi) {
+                const size_t n = idx[bi];
+                const BGR &roi = rois[n];
+                int tw = widths[n];
+                if (tw > brw) tw = brw;
+                BGR rs = resize_bilinear(roi, RH, tw);
+                float *dst = rin.data() + size_t(3) * RH * brw * bi;
+                for (int c = 0; c < 3; ++c) {
+                    int src = 2 - c; // RGB 顺序（PP-OCR rec 约定）
+                    for (int y = 0; y < RH; ++y)
+                        for (int x = 0; x < tw; ++x) {
+                            float v = rs.at(y, x)[src] / 255.0f;
+                            v = (v - 0.5f) / 0.5f; // rec 归一化：[-1,1]
+                            dst[size_t(c) * RH * brw + size_t(y) * brw + x] = v;
+                        }
+                }
+            }
+
+            std::vector<int64_t> rshape = {int64_t(B), 3, RH, brw};
+            std::vector<float> rout;
+            std::vector<int64_t> roshape;
+            ++m_prof.rec_calls;
+            if (!ort_run(*rec, rin, rshape, rout, roshape, m_prof_on ? &m_prof.rec_ms : nullptr,
+                         m_prof_on ? &m_prof.runs_failed : nullptr))
+                return false;
+            if (roshape.size() != 3 || roshape[0] != int64_t(B)) return false;
+            const size_t per = size_t(roshape[1]) * size_t(roshape[2]); // 每行输出 {T,C} 或 {C,T}
+
+            for (size_t bi = 0; bi < B; ++bi) {
+                const size_t n = idx[bi];
+                if (!char_spans) {
+                    texts[n] = ctc_greedy(rout.data() + per * bi, {1, roshape[1], roshape[2]}, keys,
+                                          confs[n], m_mask);
+                    continue;
+                }
+                texts[n] = ctc_greedy(rout.data() + per * bi, {1, roshape[1], roshape[2]}, keys,
                                       confs[n], m_mask, &(*char_spans)[n]);
-                // Map time steps to ROI pixel x.
-                //
-                // Subtlety 1: the denominator is this line's own resized width tw
-                // (NOT T or 320) - each ROI is resized to its own tw and then
-                // zero-padded to RW, so t/T*320 would land in the padded
-                // coordinate system instead of the ROI's.
-                //
-                // Subtlety 2: the CTC steps only span the *text*, not the whole
-                // ROI. Measured on a CJK line: det box = [1,144] (tw covers 143px)
-                // but the ink runs 13..135, and the steps are distributed evenly
-                // across the ink, not across the box. Mapping t->[0,tw] therefore
-                // offsets every char center left by the box's left blank margin
-                // (measured ~11px). Anchor the mapping to the ROI's ink extent.
                 const int tw = widths[n];
                 std::vector<CharSpan> &sp = (*char_spans)[n];
-                if (!sp.empty()) {
-                    // Ink columns of this ROI in its resized (tw-wide) space.
-                    int ink_b = 0, ink_e = tw;
-                    ink_extent(rois[n], tw, ink_b, ink_e);
-                    // tw is the rec input width at RH=48, i.e. ceil(48*roi.w/roi.h).
-                    // It is NOT roi.w: for a 66x16 ROI tw≈198, so a span expressed in
-                    // tw units is ~3x too large for the caller, which adds the det box
-                    // origin (in roi pixels) to it. Convert back to ROI pixels here so
-                    // every consumer sees one consistent coordinate system.
-                    const double to_roi = double(rois[n].w) / double(std::max(1, tw));
-                    ink_b = int(std::lround(ink_b * to_roi));
-                    ink_e = int(std::lround(ink_e * to_roi));
-                    if (ink_e <= ink_b) {
-                        ink_b = 0;
-                        ink_e = rois[n].w;
-                    }
-                    const double ink_w = double(ink_e - ink_b);
-                    // Place char centers using the *actual* CTC step positions,
-                    // affine-fitted so the first char starts at the ink's left
-                    // edge and the last ends at its right edge.
-                    //
-                    // Why not just k/(n-1)? Real lines are not evenly spaced
-                    // (measured on 需要80点元神力: mixed CJK + digits make the
-                    // per-char advance vary ~2x), and why not mid_k/T? The model
-                    // output is padded to T steps while the decoded chars only
-                    // occupy a sub-range (measured T=40 with chars at steps
-                    // 5,12,19,26), so /T squashes the line into the left half.
-                    // Fit t -> x through the step extents instead: robust to both
-                    // padding and uneven spacing.
-                    const double t_first = double(sp.front().t0);
-                    const double t_last = double(sp.back().t1 + 1);
-                    const double t_span = std::max(1.0, t_last - t_first);
-                    std::vector<double> cents(sp.size());
-                    for (size_t k = 0; k < sp.size(); ++k) {
-                        const double mid = double(sp[k].t0) + 0.5 * double(sp[k].t1 - sp[k].t0 + 1);
-                        const double frac = (mid - t_first) / t_span;
-                        cents[k] = double(ink_b) + frac * ink_w;
-                    }
-                    // Extend the outer two chars by half an average advance so the
-                    // first/last glyph owns its full width, then clip to the ink.
-                    double gap = (sp.size() > 1) ? (cents.back() - cents.front()) / double(sp.size() - 1)
-                                                 : ink_w;
-                    if (gap <= 0.0) gap = ink_w;
-                    const double lo = std::max(double(ink_b), cents.front() - gap * 0.5);
-                    const double hi = std::min(double(ink_e), cents.back() + gap * 0.5);
-                    for (size_t k = 0; k < sp.size(); ++k) {
-                        double left = (k == 0) ? lo : 0.5 * (cents[k - 1] + cents[k]);
-                        double right = (k + 1 == sp.size()) ? hi : 0.5 * (cents[k] + cents[k + 1]);
-                        sp[k].x1 = int(std::lround(left));
-                        sp[k].x2 = int(std::lround(right));
-                        if (sp[k].x2 <= sp[k].x1) sp[k].x2 = sp[k].x1 + 1;
-                    }
+                if (sp.empty()) continue;
+                int ink_b = 0, ink_e = tw;
+                ink_extent(rois[n], tw, ink_b, ink_e);
+                const double to_roi = double(rois[n].w) / double(std::max(1, tw));
+                ink_b = int(std::lround(ink_b * to_roi));
+                ink_e = int(std::lround(ink_e * to_roi));
+                if (ink_e <= ink_b) {
+                    ink_b = 0;
+                    ink_e = rois[n].w;
                 }
-            } else {
-                texts[n] = ctc_greedy(rout.data() + per * n, {1, roshape[1], roshape[2]}, keys,
-                                      confs[n], m_mask);
+                const double ink_w = double(ink_e - ink_b);
+                const double t_first = double(sp.front().t0);
+                const double t_last = double(sp.back().t1 + 1);
+                const double t_span = std::max(1.0, t_last - t_first);
+                std::vector<double> cents(sp.size());
+                for (size_t k = 0; k < sp.size(); ++k) {
+                    const double mid = double(sp[k].t0) + 0.5 * double(sp[k].t1 - sp[k].t0 + 1);
+                    const double frac = (mid - t_first) / t_span;
+                    cents[k] = double(ink_b) + frac * ink_w;
+                }
+                double gap = (sp.size() > 1) ? (cents.back() - cents.front()) / double(sp.size() - 1)
+                                             : ink_w;
+                if (gap <= 0.0) gap = ink_w;
+                const double lo = std::max(double(ink_b), cents.front() - gap * 0.5);
+                const double hi = std::min(double(ink_e), cents.back() + gap * 0.5);
+                for (size_t k = 0; k < sp.size(); ++k) {
+                    double left = (k == 0) ? lo : 0.5 * (cents[k - 1] + cents[k]);
+                    double right = (k + 1 == sp.size()) ? hi : 0.5 * (cents[k] + cents[k + 1]);
+                    sp[k].x1 = int(std::lround(left));
+                    sp[k].x2 = int(std::lround(right));
+                    if (sp[k].x2 <= sp[k].x1) sp[k].x2 = sp[k].x1 + 1;
+                }
             }
         }
+        m_prof.rec_width = max_rw; // 本批实际用到的最宽桶
         return true;
     }
 
@@ -983,8 +1005,29 @@ int OnnxOcrEngine::init(const std::wstring &engine, const std::wstring &dllName,
     if (have_threads && threads > 0) {
         m_impl->sopts.SetIntraOpNumThreads(threads);
     } else if (!have_threads) {
-        unsigned hw = std::thread::hardware_concurrency();
-        int def = (hw == 0) ? 4 : int(std::min<unsigned>(4u, hw));
+        // out2 提效：缺省线程数从 min(4,核)=4 提到「物理核数（上限 8）」。
+        // 16 逻辑核 / 10 物理核机器上旧缺省 4 只用 40% 算力；实测 t10 比 t4 快 1.18×。
+        // 超线程逻辑核无收益（实测 t16 反而回退到 840ms），故按物理核数取。
+        // OP_OCR_THREADS 可覆盖，便于 A/B 与现场回退。
+        int def = 4;
+        if (const char *env_t = std::getenv("OP_OCR_THREADS")) {
+            int v = std::atoi(env_t);
+            if (v > 0) def = v;
+        } else {
+            DWORD len = 0;
+            if (!GetLogicalProcessorInformation(nullptr, &len) &&
+                GetLastError() == ERROR_INSUFFICIENT_BUFFER && len > 0) {
+                std::vector<uint8_t> pbuf(len);
+                auto *info = reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION>(pbuf.data());
+                if (GetLogicalProcessorInformation(info, reinterpret_cast<PDWORD>(&len))) {
+                    const DWORD cnt = DWORD(len / sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION));
+                    int phys = 0;
+                    for (DWORD i = 0; i < cnt; ++i)
+                        if (info[i].Relationship == RelationProcessorCore) ++phys;
+                    if (phys > 0) def = std::min(phys, 8);
+                }
+            }
+        }
         m_impl->sopts.SetIntraOpNumThreads(def);
     }
 
