@@ -156,6 +156,10 @@ class InputEventBus {
     long replay_on_instance(long owner_id, const InputEvent &event);
 
     long backends_registered() const;
+    // 最近一次 register_backends 的实例 id（-1 = 从未注册）。
+    // 回放层用它把"当前该投给谁"固化下来：-1 的启发式是"最近注册"，
+    // 跨用例/跨实例时会被污染，拿到具体 id 才能稳定复现。
+    long last_registered_instance() const;
 
   private:
     InputEventBus();

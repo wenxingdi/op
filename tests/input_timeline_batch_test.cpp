@@ -629,6 +629,89 @@ TEST_F(TimelineFixture, PlaybackDensifiesSparseTrajectory) {
     OpDestroy(other);
 }
 
+// 屏幕级回放：真人采集事件（带 sx/sy）的移动必须按**屏幕坐标**落位，
+// 而不是按客户区坐标落进当前绑定窗口。
+//
+// 为什么这条必须测：录制的是"用户在浏览器里点了某处"，回放时只绑了个别的窗口。
+// 如果仍按客户区坐标投递（老实现），光标会落到新窗口里同一个相对位置 ——
+// 看起来"放了但点在别处"，是这类工具最难查的缺陷之一。
+//
+// 判据：录一个屏幕坐标明显**在绑定窗口之外**的点（窗口左上角减 200px），
+// 回放后 GetCursorPos 必须落在原始屏幕坐标附近；老实现会把光标挪进窗口内。
+TEST_F(TimelineFixture, PlaybackExternalUsesScreenCoordinates) {
+    // 直接测 replay_on_instance 的坐标语义。先用一次真实录制让总线注册到
+    // 本实例的后端（与 PlaybackDensifiesSparseTrajectory 同路径），
+    // 再把光标归零、单独重放一条 external 事件。
+    const std::wstring path = RecordPath(L"pb_screen");
+    ::DeleteFileW(path.c_str());
+
+    int ret = 0;
+    OpInputRecord(handle, 0, path.c_str(), &ret);
+    ASSERT_EQ(1, ret);
+    OpMoveTo(handle, 10, 10);
+    OpInputRecord(handle, 1, nullptr, &ret);
+    ASSERT_GE(ret, 1);
+
+    // InputRecord 的 InstanceScope 是 RAII，返回后线程 id 已还原为 -1；
+    // 但总线记得"最近注册的实例"就是刚才那次 InputRecord 的 m_context->id。
+    // 取它而不是 -1：-1 的语义是"最近注册"，跨用例会被污染。
+
+    auto &bus = op::input::InputEventBus::instance();
+    const long owner = bus.last_registered_instance();
+    ASSERT_GE(owner, 0) << "应能从总线取到最近注册的实例 id";
+    RECT wr{};
+    ASSERT_NE(0, ::GetWindowRect(window.hwnd, &wr));
+    // 绑定窗口左侧 200px 处：屏幕坐标、且明确不在客户区内。
+    int target_x = wr.left - 200;
+    int target_y = (wr.top + wr.bottom) / 2;
+    if (target_x < 10) // 窗口贴着屏幕左边：改到右侧外面
+        target_x = wr.right + 200;
+
+    op::input::InputEvent ev;
+    ev.t = 0.0;
+    ev.type = op::input::InputEventType::MouseMove;
+    ev.x = 10; // 客户区坐标故意给个"窗口内"的值：老实现会落到这里
+    ev.y = 10;
+    ev.sx = target_x;
+    ev.sy = target_y;
+    ASSERT_TRUE(ev.external()) << "带 sx/sy 的事件必须被判定为 external";
+
+    // 先把光标放到别处，确保断言不是"本来就在那儿"。
+    ::SetCursorPos(0, 0);
+
+    const long resolved = bus.replay_on_instance(owner, ev);
+    ASSERT_GE(resolved, 0) << "应有可用输入后端";
+
+    POINT p{};
+    ASSERT_NE(0, ::GetCursorPos(&p));
+    EXPECT_LE(abs(p.x - target_x), 2) << "屏幕坐标回放应落在 (" << target_x << "," << target_y << ")，实际 ("
+                                      << p.x << "," << p.y << ")";
+    EXPECT_LE(abs(p.y - target_y), 2) << "实际 (" << p.x << "," << p.y << ")";
+
+    // 反向对照：同一事件把 sx/sy 清零后必须走**客户区**语义 ——
+    // 这条不是"重复断言"，而是钉住"屏幕路径与客户区路径确实是两条"。
+    // 注意：fixture 绑定的是 IN_WINDOWS 模式（post 消息，不动系统光标），
+    // 所以这里断言的是**回放返回成功、且事件仍被投递**，而不是光标屏幕位置 ——
+    // 在 windows 模式下用 GetCursorPos 判会恒为 0，那属于客户端语义的
+    // 正确行为，不是缺陷。
+    ev.sx = 0;
+    ev.sy = 0;
+    ASSERT_FALSE(ev.external());
+    const long resolved_client = bus.replay_on_instance(owner, ev);
+    EXPECT_EQ(owner, resolved_client) << "无屏幕语义时仍应投给同一实例（走 WinMouse::MoveTo）";
+
+    // 再验一次屏幕路径确实改变了系统光标（IN_WINDOWS 下客户区路径做不到这点），
+    // 用它把两条通路的差异钉死。
+    ::SetCursorPos(0, 0);
+    ev.sx = target_x;
+    ev.sy = target_y;
+    ASSERT_TRUE(ev.external());
+    EXPECT_EQ(owner, bus.replay_on_instance(owner, ev));
+    POINT r{};
+    ASSERT_NE(0, ::GetCursorPos(&r));
+    EXPECT_LE(abs(r.x - target_x), 2) << "再次确认屏幕路径落位正确，实际 x=" << r.x;
+}
+
 // START 的时间轴缩放：两条事件间隔 120ms，speed=10 时应在 ~12ms 内放完。
 // 判据不用"精确毫秒"（调度抖动），而是"明显快于实时 + 事件条数正确"。
 TEST_F(TimelineFixture, PlaybackStartScalesTimelineBySpeed) {
