@@ -678,6 +678,36 @@ class OP_API Op {
     void InputRecord(_In_ long action, _In_ const wchar_t *path, _Out_ std::wstring &retpath, _Out_ long *ret);
     // 取"最近一次录制（或正在录制）"的文件路径；没录过返回空串。
     void InputRecordGetPath(_Out_ std::wstring &retpath);
+    // 系统级采集（录**真人的**键鼠操作，2026-12-10 第八批）。
+    //
+    // 与上面的 InputRecord 的本质区别：InputRecord 只看得见 OP 自己调用的输入 API
+    // （事件从 WinMouse/KeyboardBackend 里产生），用户手动操作时 OP 不在调用栈上，
+    // 一条都录不到。本接口装的是进程无关的 WH_MOUSE_LL/WH_KEYBOARD_LL 低级钩子，
+    // 用户在任何窗口里的操作都能录到。
+    //
+    //   action 0 = START：开始采集。path 非空时同时把事件落盘到该 JSONL；
+    //            为空则只进总线（可用 SetInputMonitor 取流，或配合 InputRecord
+    //            的另一个实例陆续落盘）。ret = 1 成功 / 0 失败或已在采集。
+    //   action 1 = STOP ：停止采集并关闭落盘。ret = 本次采到的事件条数（0 = 真没操作）。
+    //   action 2 = STATE：查询。ret = 1 正在采集 / 0 未采集。
+    //
+    // 采集到的事件与 InputRecord 同一个事件模型、同一条总线，因此回放、监听、
+    // 主从同步全部自动可用；额外带回**屏幕坐标** sx/sy 与录制时的前台窗口 hwnd，
+    // 让"在任意窗口里录、回放到同一个窗口"成为可能（见 InputEvent 的 external()）。
+    //
+    // 注入事件（SendInput 等）默认**不录**：否则边放边录会自激放大。
+    // 需要录注入事件时用 InputRecordSystemOptions 打开 capture_injected。
+    void InputRecordSystem(_In_ long action, _In_ const wchar_t *path, _Out_ std::wstring &retpath,
+                           _Out_ long *ret);
+    // 细粒度选项版：opts 为 JSON，例如 {"capture_injected":0,"capture_keyboard":1,
+    // "poll_interval_ms":8,"poll_min_distance":2}。字段缺省取默认值；
+    // 非法 JSON 返回 0 且 retjson 给出原因。
+    void InputRecordSystemEx(_In_ long action, _In_ const wchar_t *path, _In_ const wchar_t *opts,
+                             _Out_ std::wstring &retpath, _Out_ std::wstring &retjson, _Out_ long *ret);
+    // 回放时是否对移动轨迹补点（Catmull-Rom，默认开）。关掉后逐点照放，
+    // 用于对拍"补点前/后"，或需要严格 1:1 复刻的场合。ret = 1 开 / 0 关。
+    void SetPlaybackSmooth(_In_ long enable, _Out_ long *ret);
+    long GetPlaybackSmooth();
     // 回放。
     //   action 0 = LOAD ：读入 JSONL。ret = 事件条数，retjson 形如
     //            {"ok":1,"events":12,"bound":1,"path":"D:\\a.jsonl"}（读失败 ok=0 + error）。

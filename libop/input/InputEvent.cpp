@@ -105,6 +105,20 @@ std::wstring InputEvent::to_jsonl() const {
     out += buf;
     _snwprintf_s(buf, 48, L",\"flags\":%ld", flags);
     out += buf;
+
+    // 外部采集字段只在非零时追加（见 InputEvent.h）：OP 自身 API 的录制文件
+    // 保持原来的行格式一字不差，旧工具链/旧解析器读到的内容与以前相同。
+    if (sx != 0 || sy != 0) {
+        _snwprintf_s(buf, 48, L",\"sx\":%ld", sx);
+        out += buf;
+        _snwprintf_s(buf, 48, L",\"sy\":%ld", sy);
+        out += buf;
+    }
+    if (hwnd_fg != 0) {
+        // 句柄按十进制写出（够用且省去 _snwprintf_s 对 %p 的宽度处理）
+        _snwprintf_s(buf, 48, L",\"hwnd\":%ld", hwnd_fg);
+        out += buf;
+    }
     out += L"}";
     return out;
 }
@@ -139,6 +153,13 @@ bool parse_input_event(const std::wstring &line, InputEvent &out) {
         parsed.wheel = static_cast<long>(value);
     if (get_number(root, L"flags", value))
         parsed.flags = static_cast<long>(value);
+    // 外部采集字段（可选）：旧文件没有这三个键，按 0 处理即"OP 自身 API 录制"。
+    if (get_number(root, L"sx", value))
+        parsed.sx = static_cast<long>(value);
+    if (get_number(root, L"sy", value))
+        parsed.sy = static_cast<long>(value);
+    if (get_number(root, L"hwnd", value))
+        parsed.hwnd_fg = static_cast<long>(value);
 
     out = parsed;
     return true;

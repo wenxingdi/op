@@ -135,6 +135,10 @@ set(OP_INPUT_SOURCES
   # 总线必须编进 libop：录制钩子挂在各输入后端里，后端就在这个库里。
   "input/InputEvent.cpp"
   "input/InputEventBus.cpp"
+  # 系统级输入采集（真人操作录制，2026-12-10 第八批）：WH_MOUSE_LL/WH_KEYBOARD_LL
+  # 钩子把系统输入转成同一份 InputEvent 送进上面的总线。
+  "input/SystemInputRecorder.cpp"
+  "input/TrajectoryResample.cpp"
 )
 
 set(OP_HOOK_SOURCES

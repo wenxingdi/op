@@ -1120,6 +1120,27 @@ OP_C_API int OP_CALL OpSetInputMonitor(op_handle handle, op_input_monitor_callba
 OP_C_API const wchar_t *OP_CALL OpInputRecord(op_handle handle, int action, const wchar_t *path, int *ret);
 /* 取最近一次录制（或正在录制）的文件路径；没录过返回空串。 */
 OP_C_API const wchar_t *OP_CALL OpInputRecordGetPath(op_handle handle);
+/* 系统级采集（录**真人**键鼠操作，2026-12-10）。
+ * 与 OpInputRecord 的区别：OpInputRecord 只看得见 OP 自己调用的输入 API；
+ * 本接口装的是 WH_MOUSE_LL/WH_KEYBOARD_LL 低级钩子，用户在任何窗口里的操作都能录。
+ * 采集到的事件与 OpInputRecord 同一事件模型/同一条总线，回放与监听自动可用。
+ *
+ *   action 0 = START：path 非空时同时落盘到该 JSONL。
+ *   action 1 = STOP ：*ret = 采到的事件条数。
+ *   action 2 = STATE：返回 JSON {"ok":1,"running":0|1,"events":N,
+ *                     "injected_skipped":N,"poll_added":N,"hooks_installed":N,...}
+ * 注入事件默认不录（避免边放边录自激）；用 OpInputRecordSystemEx 的
+ * {"capture_injected":1} 打开。 */
+OP_C_API const wchar_t *OP_CALL OpInputRecordSystem(op_handle handle, int action, const wchar_t *path, int *ret);
+/* 细粒度选项版。opts 为 UTF-8 JSON：{"capture_injected":0,"capture_keyboard":1,
+ * "poll_interval_ms":8,"poll_min_distance":2}。非法/缺省字段取默认值。
+ * START 返回 {"ok":1} 或 {"ok":0,"error":"..."}；STOP 返回 {"ok":1,"events":N,"path":"..."}。 */
+OP_C_API const wchar_t *OP_CALL OpInputRecordSystemEx(op_handle handle, int action, const wchar_t *path,
+                                                      const wchar_t *opts, int *ret);
+/* 回放轨迹补点开关（Catmull-Rom，默认开）。0=关（逐点照放）/1=开。*ret 返回生效值。 */
+OP_C_API int OP_CALL OpSetPlaybackSmooth(op_handle handle, int enable, int *ret);
+/* 查询轨迹补点开关：返回 0/1。 */
+OP_C_API int OP_CALL OpGetPlaybackSmooth(op_handle handle);
 /* 回放。action 0=LOAD 1=START 2=STOP 3=FREE。
  *   LOAD  : *ret = 事件条数；JSON {"ok":1,"events":N,"bound":0|1,"path":"..."}
  *           ⚠ bound=0 表示当前没绑定窗口，坐标按屏幕语义回放，与录制时不同。

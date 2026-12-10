@@ -21,6 +21,7 @@
 #include <Windows.h>
 
 #include "InputEventBus.h"
+#include "TrajectoryResample.h"
 #include "mouse/WinMouse.h"
 #include "keyboard/KeyboardBackend.h"
 
@@ -358,6 +359,8 @@ struct InputEventBus::Impl {
     std::atomic<bool> playback_stop_request{false};
     std::atomic<bool> playback_running{false};
     std::atomic<long> playback_counter{0}; // 已重放条数（跨 loop 累计），诊断用
+    std::atomic<bool> trajectory_smooth{true}; // 回放前补点（见 TrajectoryResample.h）
+    std::atomic<long> playback_expanded{0};    // 补点后实际放出的条数
 
     // 主从
     mutable std::mutex sync_mutex;
@@ -590,6 +593,18 @@ long InputEventBus::playback_loaded_count() const {
     return static_cast<long>(impl_->playback_events.size());
 }
 
+void InputEventBus::set_trajectory_smooth(bool on) {
+    impl_->trajectory_smooth.store(on, std::memory_order_relaxed);
+}
+
+bool InputEventBus::trajectory_smooth() const {
+    return impl_->trajectory_smooth.load(std::memory_order_relaxed);
+}
+
+long InputEventBus::playback_expanded_count() const {
+    return impl_->playback_expanded.load(std::memory_order_relaxed);
+}
+
 bool InputEventBus::playback_running() const {
     return impl_->playback_running.load(std::memory_order_acquire);
 }
@@ -632,6 +647,23 @@ long InputEventBus::playback_run(double speed, long loop_count, long owner_id, l
     if (!(speed > 0.0))
         speed = 1.0;
     const long loops = loop_count <= 0 ? 1 : loop_count;
+
+    // 轨迹补点：录制侧是稀疏采样（低级钩子受消息队列合并，快速划动相邻点能差
+    // 几十像素），逐点放出就是折线。这里在放之前把移动段补密，让轨迹成为连续
+    // 曲线。补点在**时间轴之前**做，所以 t 已经是补好的，下面的等差/等比排序
+    // 与 Stop 判据完全不用改。
+    if (impl_->trajectory_smooth.load(std::memory_order_relaxed)) {
+        ResampleOptions ropt;
+        std::vector<InputEvent> dense = resample_trajectory(events, ropt);
+        if (!dense.empty()) {
+            events.swap(dense);
+            impl_->playback_expanded.store(static_cast<long>(events.size()),
+                                           std::memory_order_relaxed);
+        }
+    } else {
+        impl_->playback_expanded.store(static_cast<long>(events.size()),
+                                       std::memory_order_relaxed);
+    }
 
     // ⚠ 这里**不能**清零 playback_stop_request。
     // 2026-11-22 实测踩到：START 与 STOP 抢跑（STOP 已落地、START 才进到这里）时，

@@ -490,6 +490,84 @@ TEST_F(TimelineFixture, PlaybackLoadReportsCountAndBound) {
 }
 
 // 读一个不存在的文件：必须显式失败（ok=0 + error），不能返回"0 条事件的成功"
+// ---- 系统级采集 C API（2026-12-10 第八批）----
+
+// 端到端：C API 开系统采集 → SendInput 造事件 → STOP 报条数 → 文件里真的有多行 JSONL。
+// 这条把"采集器 / 落盘 / C API 三件套"串起来验，而不是各验各的。
+TEST_F(TimelineFixture, SystemRecordCapturesInjectedWhenAsked) {
+    const std::wstring path = test_support::GetTempBmpPath(L"op_sysrec_e2e.jsonl");
+    ::DeleteFileW(path.c_str());
+
+    int ret = 0;
+    // capture_injected=1：本用例要录的是 SendInput 造的事件（真人操作在 CI 里不存在）
+    const std::wstring started = Take(OpInputRecordSystemEx(handle, 0 /*START*/, path.c_str(),
+                                                            L"{\"capture_injected\":1,\"poll_interval_ms\":0}", &ret));
+    ASSERT_EQ(1, ret) << started;
+
+    {
+        INPUT in{};
+        in.type = INPUT_MOUSE;
+        in.mi.dx = 5;
+        in.mi.dy = 6;
+        in.mi.dwFlags = MOUSEEVENTF_MOVE;
+        ::SendInput(1, &in, sizeof(INPUT));
+    }
+    ::Sleep(120);
+
+    ret = -1;
+    const std::wstring stopped = Take(OpInputRecordSystem(handle, 1 /*STOP*/, nullptr, &ret));
+    EXPECT_GE(ret, 1) << "应至少采到一次移动：" << stopped;
+    EXPECT_NE(std::wstring::npos, stopped.find(L"\"ok\":1")) << stopped;
+
+    // 文件必须真的写出内容（逐行 JSONL），否则"采集器能跑"只是个空壳
+    FILE *f = _wfopen(path.c_str(), L"rb");
+    ASSERT_NE(nullptr, f) << "落盘文件不存在：" << std::wstring(path.c_str());
+    std::string content;
+    char buf[512];
+    size_t n;
+    while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0)
+        content.append(buf, n);
+    std::fclose(f);
+    ::DeleteFileW(path.c_str());
+
+    EXPECT_GT(content.size(), 0u) << "落盘文件是空的";
+    EXPECT_NE(std::string::npos, content.find("mouse")) << "落盘内容不像事件行：" << content;
+}
+
+// STATE 必须能报出运行状态，且 STOP 之后 running=0。
+TEST_F(TimelineFixture, SystemRecordStateReflectsRunning) {
+    int ret = -1;
+    Take(OpInputRecordSystem(handle, 2 /*STATE*/, nullptr, &ret));
+    EXPECT_EQ(0, ret) << "未启动时 STATE 应为 0";
+
+    const std::wstring started = Take(OpInputRecordSystem(handle, 0 /*START*/, nullptr, &ret));
+    ASSERT_EQ(1, ret) << started;
+
+    ret = -1;
+    const std::wstring state = Take(OpInputRecordSystem(handle, 2, nullptr, &ret));
+    EXPECT_EQ(1, ret) << "启动后 STATE 应为 1：" << state;
+    EXPECT_NE(std::wstring::npos, state.find(L"\"running\":1")) << state;
+
+    Take(OpInputRecordSystem(handle, 1 /*STOP*/, nullptr, &ret));
+    ret = -1;
+    Take(OpInputRecordSystem(handle, 2, nullptr, &ret));
+    EXPECT_EQ(0, ret) << "停止后 STATE 应为 0";
+}
+
+// 补点开关经 C API 往返一致（默认开）。
+TEST_F(TimelineFixture, PlaybackSmoothToggleRoundTrip) {
+    EXPECT_EQ(1, OpGetPlaybackSmooth(handle)) << "默认应开启补点";
+
+    int ret = 0;
+    OpSetPlaybackSmooth(handle, 0, &ret);
+    EXPECT_EQ(0, ret);
+    EXPECT_EQ(0, OpGetPlaybackSmooth(handle));
+
+    OpSetPlaybackSmooth(handle, 1, &ret);
+    EXPECT_EQ(1, ret);
+    EXPECT_EQ(1, OpGetPlaybackSmooth(handle));
+}
+
 TEST_F(TimelineFixture, PlaybackLoadMissingFileFails) {
     int ret = -1;
     const std::wstring json =
@@ -497,6 +575,58 @@ TEST_F(TimelineFixture, PlaybackLoadMissingFileFails) {
     EXPECT_EQ(0, ret) << "不存在的文件必须让 *ret = 0";
     EXPECT_NE(std::wstring::npos, json.find(L"\"ok\":0")) << json;
     EXPECT_NE(std::wstring::npos, json.find(L"error")) << "必须带 error 说明失败原因：" << json;
+}
+
+// 轨迹补点：录制两条相距很远的移动点（模拟低级钩子被消息队列合并后的稀疏采样），
+// LOAD 后 START 应当把移动段补密。判据取总线自报的"补点后条数" > "LOAD 条数"，
+// 并且补点开关能真的关掉它（关掉后两者相等）—— 一条断言同时钉住"补点发生"和
+// "开关可控"，避免出现"开关写了但没人读"的空壳。
+TEST_F(TimelineFixture, PlaybackDensifiesSparseTrajectory) {
+    const std::wstring path = RecordPath(L"pb_densify");
+    ::DeleteFileW(path.c_str());
+
+    int ret = 0;
+    OpInputRecord(handle, 0, path.c_str(), &ret);
+    ASSERT_EQ(1, ret);
+    OpMoveTo(handle, 10, 10);
+    ::Sleep(30);
+    OpMoveTo(handle, 610, 10); // 600px 的跨度：真人快速划动的典型情形
+    OpInputRecord(handle, 1, nullptr, &ret);
+    const int recorded = ret;
+    ASSERT_GE(recorded, 2);
+
+    // 换实例 LOAD，避免与录制用的实例共享状态
+    op_handle other = OpCreate();
+    ASSERT_NE(nullptr, other);
+    OpBindWindow(other, (intptr_t)window.hwnd, L"normal", L"windows", L"windows", 0);
+
+    ret = -1;
+    OpInputPlayback(other, 0 /*LOAD*/, path.c_str(), 1.0, 1, &ret);
+    ASSERT_EQ(recorded, ret);
+
+    auto &bus = op::input::InputEventBus::instance();
+
+    // 关闭补点：补点后条数应当与 LOAD 条数一致
+    bus.set_trajectory_smooth(false);
+    EXPECT_FALSE(bus.trajectory_smooth());
+    OpInputPlayback(other, 1 /*START*/, nullptr, 30.0, 1, &ret);
+    EXPECT_EQ(static_cast<long>(recorded), bus.playback_expanded_count())
+        << "关闭补点后不应增加事件条数";
+
+    // 打开补点：600px 的段按 6px 一段应补出几十条
+    bus.set_trajectory_smooth(true);
+    ASSERT_TRUE(bus.trajectory_smooth());
+    OpInputPlayback(other, 0 /*LOAD*/, path.c_str(), 1.0, 1, &ret);
+    ASSERT_EQ(recorded, ret);
+    OpInputPlayback(other, 1 /*START*/, nullptr, 30.0, 1, &ret);
+    EXPECT_GT(bus.playback_expanded_count(), static_cast<long>(recorded) + 10)
+        << "打开补点后应显著增加事件条数（实际 " << bus.playback_expanded_count() << " vs LOAD "
+        << recorded << "）";
+
+    bus.set_trajectory_smooth(true); // 复位，避免污染后续用例
+    OpInputPlayback(other, 3 /*FREE*/, nullptr, 1.0, 1, &ret);
+    OpUnBindWindow(other);
+    OpDestroy(other);
 }
 
 // START 的时间轴缩放：两条事件间隔 120ms，speed=10 时应在 ~12ms 内放完。

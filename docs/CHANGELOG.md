@@ -3991,6 +3991,27 @@ op_algorithm_windows_test.cpp）在位。
 
 ## [Unreleased] — 2026-09
 
+### 2026-12-10（第八批 · 键鼠录制：录真人操作 + 轨迹补点）
+
+**背景**：用户反馈"目前的键鼠录制只能是 OP 自身的事件输入，通用性太低，我需要的是录制用户的随机键鼠操作，并且完美复原轨迹"。核查确认原 `InputRecord` 只录 OP 自己调用输入 API 产生的事件（事件源在 `WinMouse::trace_move` / `KeyboardBackend::trace_key` 的出口），用户手动操作时 OP 不在调用栈上，**一条都录不到** —— 不是参数问题，是事件来源接错了。
+
+- **新增 `libop/input/SystemInputRecorder.{h,cpp}`**：进程级低级钩子采集器（`WH_MOUSE_LL` + `WH_KEYBOARD_LL`），装钩子后用户在任何窗口里的操作都能录到。双通道设计：钩子主通道 + 光标轮询补通道（默认 8ms），后者补回被 Windows 消息队列合并掉的中间点。采集到的事件走 `emit_input_event(-1, ...)` 汇入**同一条总线**，因此回放、`SetInputMonitor` 监听、主从同步全部自动可用，不需要第二套机制。
+  - 注入事件（`LLMHF_INJECTED`/`LLKHF_INJECTED`）默认**过滤**：否则边放边录会自激放大；需要时用 `capture_injected=1` 打开。
+  - 钩子必须装在有消息泵的专用线程上（`PeekMessage`/`WaitMessage` 循环）——无消息泵的线程上 `SetWindowsHookEx` 会返回非空但回调永远不来（踩过）。
+  - 每条事件额外带**屏幕坐标** `sx/sy` 与录制时的**前台窗口** `hwnd_fg`：原 `x/y` 是客户区坐标、依赖当时的绑定窗口，而用户操作时鼠标可落在任意窗口。`InputEvent::external()` 判定是否具备屏幕语义。
+- **新增 `libop/input/TrajectoryResample.{h,cpp}`**：回放前对移动段做 **Catmull-Rom** 补点。低级钩子约 100~125Hz，快速划动时相邻采样点能差 40~70px，直接逐点放出是**折线**，一眼就是机器人。
+  - Catmull-Rom 过所有控制点，补出来的曲线**必然穿过原始采样点** —— 原始轨迹完整保留，只是中间变密。
+  - 时间按段长比例分配，**总时长不变**，速度曲线保持原样（平均分配会把快甩压成匀速，正是判伪特征）。
+  - **遇非移动事件断笔画**：补点绝不跨过一次点击，点击落点必须逐像素精确。
+  - 参数：`max_step_px=6`（人眼光滑阈值 3~8px 取中）、`max_steps=24`（防 2000px 跳变被拆成上百点把节奏撑慢）、`min_step_px=2`（静止抖动不补）。
+- **接入**：`InputEventBus::playback_run` 在时间轴推进前补点；新增 `set_trajectory_smooth(bool)` / `trajectory_smooth()` / `playback_expanded_count()`。
+- **C API（4 个新导出，裸名已验）**：`OpInputRecordSystem`（START/STOP/STATE）、`OpInputRecordSystemEx`（UTF-8 JSON 选项 + 落盘路径）、`OpSetPlaybackSmooth`、`OpGetPlaybackSmooth`；`include/libop.h` 同步 `InputRecordSystem` / `InputRecordSystemEx` / `SetPlaybackSmooth` / `GetPlaybackSmooth`。
+- **顺带修的真缺陷**：`Op::InputRecordSystem`（非 Ex 版）把 `InputRecordSystemEx` 产出的 JSON 丢掉了 —— C API 只返回一个字符串，STATE 的 `running` 字段、STOP 的 `events`/`path` 全都看不到，调用方永远拿到空串。改为 STATE/STOP 时返回 JSON。
+- **测试**：新增 `tests/system_input_recorder_test.cpp`（14 条：消息映射 11 + 钩子生命周期/注入过滤/端到端落盘 3）、`tests/trajectory_resample_test.cpp`（12 条：过点性/单调性/总时长/点击断段/屏幕坐标插值等）、`tests/input_timeline_batch_test.cpp` 新增 4 条（C API 端到端落盘、STATE 往返、补点开关往返、`PlaybackDensifiesSparseTrajectory` 集成）。
+- **反向验证（故意改错 → 必须红，实测已红再恢复）**：①滚轮偏移不按 `SHORT` 解释 → `WheelDeltaSignPreserved` FAILED；②去掉 `LLKHF_EXTENDED` 映射 → `ExtendedKeyKeepsExtendedFlag` FAILED；③注入过滤取反 → `InjectedEventsFilteredByDefault` FAILED；④笔画收集跳过中间的按键 → `ClickSplitsDensificationPerStroke` FAILED。
+- **验证**：全量 **806 用例 / 801 PASS**，2 FAILED 均为既有项（`HookCaptureTest.BindLoadsMissingGraphicsAndInputModulesOnDemand` 环境项；`CaptureModeTest.DownCpuAddsDelayAfterEachCapture` 时序抖动，单跑 3/3 PASS）→ 零回归。
+- **踩坑**：①`InjectedEventsFilteredByDefault` 原断言 `EXPECT_EQ(0u, cap_.size())` 单跑绿、全量偶发红（拿到 2 条）——采集器推进的是**进程级共享总线**，其他用例的真实输入也会被监听回调看到，属测试隔离问题，改为只钉 `injected_skipped > 0` + 正向闭环；②`MemorySearchTest.FindDataWildcardMatches` 在全量串跑时让进程崩溃、单跑 6/6 PASS，与既有 `RunAppLaunchesShortcut` 同类套件间隔离问题，非本批引入（本批未触及内存搜索）；③`_wb_build.py` 退出码 1 是**假报**（GBK 控制台遇 `\ufffd` 抛 `UnicodeEncodeError`），真实错误须读 `build/nmake-x64-Release/_wb_build_out.txt`。
+
 ### 2026-09-17（键鼠增强与加固批次，`156015f`）
 
 - **dx 字符输入补齐**（`libop/hook/InputHook.cpp`）：`OP_WM_CHAR` 不再受 WINDOWMSG 通道开关约束——该开关只约束鼠标/键盘事件的窗口消息镜像，而 WM_CHAR 是向 GDI/Qt 类目标输入文本的唯一载体。修复前绑 `dx.dinput`/`dx.raw` 后 `KeyPressStr` 返回 1 但目标收不到字符（静默无效）。新用例 `DxModeKeyPressStrDeliversCharOutsideWindowMsgChannel`。

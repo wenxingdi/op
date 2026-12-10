@@ -34,6 +34,7 @@
 
 #include "base/Utils.h"
 #include "input/InputEventBus.h"
+#include "input/SystemInputRecorder.h"
 
 #include <libop.h>
 
@@ -199,6 +200,132 @@ void op::Op::InputRecord(long action, const wchar_t *path, std::wstring &retpath
 
 void op::Op::InputRecordGetPath(std::wstring &retpath) {
     retpath = InputEventBus::instance().record_path();
+}
+
+// ---- 系统级采集（录真人操作，2026-12-10 第八批） ----
+
+namespace {
+
+// 极简 JSON 取整数字段：{"a":1,"b":2} 里取 b。不引第三方解析器是因为
+// 这里只有 4 个已知的可选字段，且必须容忍多余字段（前向兼容）。
+bool json_get_int(const std::string &json, const char *key, int *out) {
+    const std::string pat = std::string("\"") + key + "\"";
+    size_t p = json.find(pat);
+    if (p == std::string::npos)
+        return false;
+    p = json.find(':', p + pat.size());
+    if (p == std::string::npos)
+        return false;
+    ++p;
+    while (p < json.size() && (json[p] == ' ' || json[p] == '\t'))
+        ++p;
+    bool neg = false;
+    if (p < json.size() && json[p] == '-') {
+        neg = true;
+        ++p;
+    }
+    long v = 0;
+    bool any = false;
+    while (p < json.size() && json[p] >= '0' && json[p] <= '9') {
+        v = v * 10 + (json[p] - '0');
+        any = true;
+        ++p;
+    }
+    if (!any)
+        return false;
+    *out = static_cast<int>(neg ? -v : v);
+    return true;
+}
+
+// wchar_t* -> UTF-8（选项串走 UTF-8，与 JSONL 一致）
+std::string to_utf8(const wchar_t *w) {
+    if (!w || !*w)
+        return std::string();
+    const int need = ::WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
+    if (need <= 1)
+        return std::string();
+    std::string out(static_cast<size_t>(need - 1), '\0');
+    ::WideCharToMultiByte(CP_UTF8, 0, w, -1, &out[0], need, nullptr, nullptr);
+    return out;
+}
+
+} // namespace
+
+void op::Op::InputRecordSystem(long action, const wchar_t *path, std::wstring &retpath, long *ret) {
+    std::wstring json;
+    InputRecordSystemEx(action, path, nullptr, retpath, json, ret);
+    // 非 Ex 版把 JSON 折进 retpath 的返回通道：C API 的
+    // OpInputRecordSystem 只返回一个字符串，STATE/STOP 的诊断信息全在 JSON 里，
+    // 丢在这里等于调用方永远看不到（实测 STATE 拿不到 running 字段）。
+    if (action == 2 || action == 1)
+        retpath = json;
+}
+
+void op::Op::InputRecordSystemEx(long action, const wchar_t *path, const wchar_t *opts,
+                                 std::wstring &retpath, std::wstring &retjson, long *ret) {
+    internal::set_result(ret, 0L);
+    retjson.clear();
+    auto &recorder = SystemInputRecorder::instance();
+
+    if (action == 2) { // STATE
+        internal::set_result(ret, recorder.running() ? 1L : 0L);
+        const auto st = recorder.stats();
+        wchar_t buf[512];
+        swprintf_s(buf, L"{\"ok\":1,\"running\":%d,\"events\":%ld,\"injected_skipped\":%ld,"
+                        L"\"poll_added\":%ld,\"hook_timeouts\":%ld,\"dropped\":%ld,"
+                        L"\"hooks_installed\":%d,\"path\":\"%s\"}",
+                   recorder.running() ? 1 : 0, st.events, st.injected_skipped, st.poll_added,
+                   st.hook_timeouts, st.dropped, st.hooks_installed, recorder.record_path().c_str());
+        retjson = buf;
+        return;
+    }
+
+    if (action == 0) { // START
+        SystemRecordOptions opt;
+        opt.record_path = path ? path : L"";
+        if (opts && *opts) {
+            const std::string j = to_utf8(opts);
+            int v = 0;
+            if (json_get_int(j, "capture_injected", &v))
+                opt.capture_injected = v;
+            if (json_get_int(j, "capture_keyboard", &v))
+                opt.capture_keyboard = v;
+            if (json_get_int(j, "poll_interval_ms", &v))
+                opt.poll_interval_ms = v;
+            if (json_get_int(j, "poll_min_distance", &v))
+                opt.poll_min_distance = v;
+        }
+        long started = 0;
+        recorder.start(opt, &started);
+        retpath = recorder.record_path();
+        internal::set_result(ret, started ? 1L : 0L);
+        retjson = started ? L"{\"ok\":1}" : (L"{\"ok\":0,\"error\":\"" + recorder.last_error() + L"\"}");
+        return;
+    }
+
+    if (action == 1) { // STOP
+        const long captured = recorder.stop();
+        retpath = recorder.last_path();
+        internal::set_result(ret, captured);
+        wchar_t buf[256];
+        swprintf_s(buf, L"{\"ok\":1,\"events\":%ld,\"path\":\"%s\"}", captured, retpath.c_str());
+        retjson = buf;
+        return;
+    }
+
+    setlog("input record system: unknown action %ld (expect 0=START 1=STOP 2=STATE)", action);
+    internal::set_result(ret, 0L);
+    retpath.clear();
+    retjson = L"{\"ok\":0,\"error\":\"unknown action\"}";
+}
+
+void op::Op::SetPlaybackSmooth(long enable, long *ret) {
+    InputEventBus::instance().set_trajectory_smooth(enable != 0);
+    internal::set_result(ret, enable != 0 ? 1L : 0L);
+}
+
+long op::Op::GetPlaybackSmooth() {
+    return InputEventBus::instance().trajectory_smooth() ? 1 : 0;
 }
 
 long op::Op::InputPlayback(long action, const wchar_t *path, double speed, long loop_count, std::wstring &retjson,

@@ -195,6 +195,9 @@ set(OP_TEST_SOURCES
   # 时间轴层（批 E 2026-11-22）：录制 / 回放 / 监听 / 主从同步。
   # 全部走 C API 导出层 + 自建测试窗口（windows 绑定），不产生全局鼠标移动。
   "input_timeline_batch_test.cpp"
+  # 系统级输入采集（真人操作录制，2026-12-10 第八批）
+  "system_input_recorder_test.cpp"
+  "trajectory_resample_test.cpp"
   # 总线**跨模块共享**判据（两个 DLL 必须是同一条总线）。与上者是两类不同的问题：
   # 上者测功能，这条测"进程里到底有几份单例"。
   "input_timeline_bus_test.cpp"
@@ -288,6 +291,10 @@ set(OP_TEST_SOURCES
   # 所以总线实现也必须编进来，否则 LNK2019。
   "../libop/input/InputEvent.cpp"
   "../libop/input/InputEventBus.cpp"
+  # 系统级输入采集器（2026-12-10 第八批）：与上面同理，直接编进测试目标，
+  # 这样测试可以不经 DLL 调用 start/stop 与事件转换逻辑。
+  "../libop/input/SystemInputRecorder.cpp"
+  "../libop/input/TrajectoryResample.cpp"
   # InputEvent.cpp 的 JSONL 解析走 json/JsonValue（录制文件可能被人工编辑，容忍空格/
   # 字段顺序比手写解析更实际），所以 JsonValue.cpp 也要编进来。
   "../libop/json/JsonValue.cpp"

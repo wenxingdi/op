@@ -3553,6 +3553,78 @@ const wchar_t *OP_CALL OpInputRecordGetPath(op_handle handle) {
     return call_string(handle, [&](op::Op &op, std::wstring &path) { op.InputRecordGetPath(path); });
 }
 
+const wchar_t *OP_CALL OpInputRecordSystem(op_handle handle, int action, const wchar_t *path, int *ret) {
+    if (!handle) {
+        out_int(ret, 0);
+        return L"";
+    }
+    CallScope scope(handle);
+    try {
+        handle->string_result.clear();
+        long r = 0;
+        std::wstring retpath;
+        handle->op.InputRecordSystem(action, safe_text(path), retpath, &r);
+        out_int(ret, r);
+        handle->string_result = retpath;
+        return handle->string_result.c_str();
+    } catch (const std::exception &e) {
+        setlog("op_c_api: exception in OpInputRecordSystem: %s", e.what());
+        out_int(ret, 0);
+        return L"";
+    } catch (...) {
+        setlog("op_c_api: unknown exception in OpInputRecordSystem");
+        out_int(ret, 0);
+        return L"";
+    }
+}
+
+const wchar_t *OP_CALL OpInputRecordSystemEx(op_handle handle, int action, const wchar_t *path, const wchar_t *opts,
+                                             int *ret) {
+    if (!handle) {
+        out_int(ret, 0);
+        return L"";
+    }
+    CallScope scope(handle);
+    try {
+        handle->string_result.clear();
+        long r = 0;
+        std::wstring retpath;
+        std::wstring retjson;
+        handle->op.InputRecordSystemEx(action, safe_text(path), safe_text(opts), retpath, retjson, &r);
+        out_int(ret, r);
+        // 返回 JSON（比路径信息量更大）；路径已在 JSON 的 path 字段里。
+        handle->string_result = retjson.empty() ? retpath : retjson;
+        return handle->string_result.c_str();
+    } catch (const std::exception &e) {
+        setlog("op_c_api: exception in OpInputRecordSystemEx: %s", e.what());
+        out_int(ret, 0);
+        return L"";
+    } catch (...) {
+        setlog("op_c_api: unknown exception in OpInputRecordSystemEx");
+        out_int(ret, 0);
+        return L"";
+    }
+}
+
+int OP_CALL OpSetPlaybackSmooth(op_handle handle, int enable, int *ret) {
+    out_int(ret, 0);
+    return call_ret(handle, [&](op::Op &op, long *r) {
+        op.SetPlaybackSmooth(enable, r);
+        out_int(ret, *r);
+    });
+}
+
+int OP_CALL OpGetPlaybackSmooth(op_handle handle) {
+    if (!handle)
+        return 0;
+    CallScope scope(handle);
+    try {
+        return static_cast<int>(handle->op.GetPlaybackSmooth());
+    } catch (...) {
+        return 0;
+    }
+}
+
 const wchar_t *OP_CALL OpInputPlayback(op_handle handle, int action, const wchar_t *path, double speed, int loop,
                                        int *ret) {
     if (!handle) {

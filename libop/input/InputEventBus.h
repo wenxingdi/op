@@ -118,6 +118,14 @@ class InputEventBus {
     void playback_stop();
     long playback_loaded_count() const;
     bool playback_running() const;
+    // 轨迹补点开关。默认**开启**：真人录制是稀疏采样，直接逐点放出来是折线，
+    // 一眼就是机器（见 TrajectoryResample.h 的说明）。
+    // 关闭后逐点照放，用于对拍"补点前/后"以及需要严格 1:1 复刻的场景。
+    void set_trajectory_smooth(bool on);
+    bool trajectory_smooth() const;
+    // 上一次 playback_run 里补点展开后的实际事件条数（诊断/测试用）：
+    // 它应当 >= playback_loaded_count()，差值就是补出来的点数。
+    long playback_expanded_count() const;
 
     // ---- 诊断（测试与排障用，不进公开 API）----
     // 回放停止标志当前是否为"已请求"。
