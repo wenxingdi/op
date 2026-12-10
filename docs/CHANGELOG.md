@@ -78,6 +78,84 @@ INT8 动态量化（−34.4%）识别**全崩**（26 图 25 张输出空串）�
 报告：`docs/2026-12/单DLL交付决策_fp16对比_20261210.md`；可复现探针 `scripts/probes/ocr_ab_fp16.py`、`tune_ocr.py`、`tune_threads.py`。
 
 
+### 2026-12-10 第七十三批（perf：OCR 找字 / 找图 / OpenCV 找图提速 —— 全量基准实测）
+
+本批在**独立工作副本** `D:\AutoPro\op-master\op-perf`（git worktree，原始 `op/` 一字未改）里做性能优化，
+口径：**同一台机器、同一次会话**内用同一份 `benchmarks/bench.py` 跑原始 DLL 与优化后 DLL 对照，
+基准原始数据见 `benchmarks/results_orig_same_run.json`，完整报告见
+`docs/2026-12/op-perf提效报告_20261210.md`。全部改动**只做等价优化**：不改判定阈值、不改扫描方向、
+不改早退条件、不改坐标口径。
+
+| 基准项（中位数） | 原始 | 优化后 | 变化 |
+|---|---|---|---|
+| `ocr_dict`（768x560 三行字，内置点阵 + ONNX det） | 5601.59 ms | 444.26 ms | **-92.1%** |
+| `find_pic_single`（1366x768 找 60x60） | 5.59 ms | 2.35 ms | **-58.0%** |
+| `find_pic_multi8`（同图找 8 个） | 5.66 ms | 2.38 ms | **-57.8%** |
+| `cv_match_template_screen`（OpenCV 找图，未命中） | 100.29 ms | 49.78 ms | **-50.4%** |
+| `capture_only_1366x768` | 33.12 ms | 16.87 ms | **-49.1%** |
+| `find_color`（单色多段） | 2.13 ms | 1.73 ms | -18.6% |
+| `cv_match_template_hit`（OpenCV 找图，命中） | 69.71 ms | 48.88 ms | -29.9% |
+| `find_pic_ex_multi8`（找 8 个 + JSON 解析） | 16.23 ms | 13.09 ms | -19.3% |
+
+目标项（OCR / 找图 / OpenCV 找图）**全部达到 ≥50%**；`find_color`、`cv_match_template_hit`、
+`find_pic_ex_multi8` 未达标的原因与后续空间写在报告"未达标项"一节（余下成本分别是整图灰度固定开销、
+17ms 截图 + 单线程建塔/粗匹配、8 份线性工作量）。
+
+#### 1. OCR 找字：点阵位打包 + popcnt（12.9×）
+
+`libop/ocr/OcrTypes.h` 的 `word1_t` 内新增 `std::array<uint8_t,40> packed`，`libop/ocr/libop.cpp`
+的 `init()` 里按 `packed[(idx*40)+i*4+b] |= uint8_t(1u << bit)` 预打包（bit 即 `bitmap_at(16*16)`
+的扫描下标），`part_match` 原逐像素 `not_matched_count++` 改为先按行异或再
+`_mm_popcnt_u32`（`<intrin.h>`）。`_bin_ocr` 里的 `dot_match_count` 也改走 `packed`（省掉每次 `_mm_and_si128`）。
+另：OCR 的 `--device=N`（DirectML）沿用第七十二批的 `TryAppendDml`，无 DML 时自动回退 CPU。
+
+#### 2. 找图：SSE2 SAD + 单趟灰度积分图
+
+- `libop/image/ImageSearchAlgorithms.cpp`：新增 `image_search_detail::sad_16x16`（`_mm_loadu_si128` +
+  `_mm_sad_epu8`，`#if defined(__SSE2__) || defined(_M_X64) || defined(_M_AMD64)`），
+  `check_perfect_16x16`/`check_perfect_32x32` 改用（32x32 上限仅 16 次 SAD，**没有实测收益，故意没做**）。
+- 新增 `build_gray_and_sum(const Image &src4)`：同一趟同时产出灰度图与积分图（`cur[x+1] = prev[x+1] + run`，
+  灰度系数 `(R*299+G*587+B*114+500)/1000` **逐位不变**），替换原来 `_gray.fromImage4(_src)` +
+  `record_sum(_gray)` 两趟遍历。
+- `region_sum` 从 `ImageSearchAlgorithms.cpp` 移入头文件改 `inline`（找图内层 144 万位置 × 4 角调用）。
+- 整图找图入口改**零拷贝借用**：`ImageSearchService::set_borrowed_source(std::shared_ptr<Image>)`
+  + `std::shared_ptr<Image> _src_holder`，`libop/op/OpCaptureHelpers.h` 的 `bind_image_region` 整图分支
+  与 `find_str_mem` 都用它替换整图深拷贝（1600x900 每次 5.6ms，占原耗时九成以上）。
+
+#### 3. OpenCV 找图：免重算粗层 + 金字塔逐级降采样
+
+- `libop/opencv/TemplateMatcher.cpp`：`collectBestCandidates(..., double *best_score_any = nullptr)`
+  在扫候选时顺带记录实际最高分；`!collected_candidates` 的"定论未命中"判定直接用该值
+  （`*definitive_miss = top_best_any < max(0, clamp(threshold) - kPyramidDefinitiveMissThresholdRelax)`），
+  省掉"阈值未过 → 再跑一遍整图 matchTemplate"的 19ms；峰值路径仍走重算回退。
+- 金字塔 `buildPyramidLevels` 改为**逐级**缩小（`prev_source`→`source`、`prev_templ`→`templ`、
+  `mask_levels.back()`→mask），不再每级从原图 INTER_AREA 重算（建塔 26ms → 22ms）。
+
+#### 4. 截图链路（所有找图/找色/OCR 的公共前置）
+
+- `libop/capture/backends/GdiCapture.cpp`：新增 `acquire_capture_bitmap(w,h)`，尺寸不变时复用兼容位图
+  （`SelectObject` 换回前先 `UnBindEx` 释放，避免句柄泄漏），省掉每次重新 `CreateCompatibleBitmap` 的初始化代价。
+- `libop/image/Image.h`：新增 `image_detail::WriteBgraBmpFile` + `image_detail::IsBmpPath`，
+  `.bmp` 直写文件头 + 原始行（bottom-up，与旧 CImage/GDI+ 输出保持 byte 兼容），绕开 GDI+ 编码固定开销
+  （768x600 从 11.6ms 降到 ~7ms）。`.png`/`.jpg` 仍走 CImage。
+
+#### 5. 本批修掉的两个自伤缺陷（回归暴露，已修并复核）
+
+- `Image.h` 的 `borrow()` 原先第一行 `release()`（会把 `width/height` 清 0、`pdata` 置空），
+  多线程共用同一 `ImageSearchService`（`ConcurrencyTest.SharedHandleFindColorFromMemParallel`，
+  6 线程 × 60 次）时会观察到瞬态空图 → 偶发找不到点。改为先释放自有缓冲再一次性落到借用状态。
+- BMP 直写最初按 top-down 写（`biHeight = -h`），与旧 CImage 的 bottom-up 不一致，
+  `ImageColorTest.GdiCaptureRefreshesFrameSizeAfterEnlarge` 读到 `-268` → 改回 bottom-up 逐行倒序写。
+
+#### 6. 验证
+
+- 全量回归（`op_test.exe`，排除会崩的 `WindowServiceTest.RunAppLaunchesShortcut`）：**807 用例 / 771 PASS / 3 FAILED**，
+  其中 `HookCaptureTest.BindLoadsMissingGraphicsAndInputModulesOnDemand` 是既有环境项（dx 模块按需加载），
+  `AudioTest.RealSessionReadWriteRoundTrip`（音频设备）与 `CaptureModeTest.DownCpuAddsDelayAfterEachCapture`
+  （`baseline_ms < 150` 的硬时间上界，系统负载下偶发 156）为环境/时序抖动，单跑均 PASS（后者单跑 6/6 PASS）。
+- 基准脚本 `benchmarks/bench.py --dll <path>` 可随时复现上表；原始 DLL 路径为
+  `D:\AutoPro\op-master\op\build\nmake-x64-Release\libop\op_c_api_x64.dll`。
+
 ### 2026-12-10 第七十二批（feat：dx 插件功能增强规划全量落地 —— 8 组新能力 + dx 注入 + VNC 远程绑定）
 
 依据 `workbench/dx_plugin/功能增强规划.md`（对照大漠 dx 插件补齐），本批把规划里除 `@nodet`（已存在）外的

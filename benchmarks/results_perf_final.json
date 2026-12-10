@@ -1,0 +1,68 @@
+{
+  "tag": "perf_final",
+  "dll": "build/nmake-x64-Release/libop/op_c_api_x64.dll",
+  "iter": 20,
+  "assets_seed": 20261210,
+  "results": {
+    "find_pic_single": {
+      "median_ms": 2.599,
+      "min_ms": 2.485,
+      "p90_ms": 2.77,
+      "n": 20,
+      "found": [
+        0,
+        1558,
+        866
+      ],
+      "expect": [
+        1558,
+        866
+      ],
+      "match": true
+    },
+    "find_pic_multi8": {
+      "median_ms": 2.588,
+      "min_ms": 2.502,
+      "p90_ms": 2.793,
+      "n": 10
+    },
+    "find_pic_ex_multi8": {
+      "median_ms": 13.011,
+      "min_ms": 11.872,
+      "p90_ms": 13.229,
+      "n": 5,
+      "hits": 11
+    },
+    "ocr_dict": {
+      "median_ms": 443.142,
+      "min_ms": 440.393,
+      "p90_ms": 444.569,
+      "n": 10,
+      "words": "[]"
+    },
+    "cv_match_template_screen": {
+      "median_ms": 99.569,
+      "min_ms": 99.409,
+      "p90_ms": 101.246,
+      "n": 5
+    },
+    "cv_match_template_hit": {
+      "median_ms": 65.976,
+      "min_ms": 64.257,
+      "p90_ms": 66.306,
+      "n": 5
+    },
+    "capture_only_1366x768": {
+      "median_ms": 33.864,
+      "min_ms": 31.256,
+      "p90_ms": 34.242,
+      "n": 5
+    },
+    "find_color": {
+      "median_ms": 1.739,
+      "min_ms": 1.713,
+      "p90_ms": 1.783,
+      "n": 10
+    }
+  }
+}
