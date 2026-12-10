@@ -3,6 +3,52 @@
 > 基线：上游 0.4.8.3（6d6b285，2026-07-07）。以下为本仓库自有迭代记录。
 > 位置：`docs/CHANGELOG.md`（已纳入版本库，每次 fix/feat 提交后追加）；`doc2/CHANGELOG.md` 为历史副本（doc2/ 在 .gitignore）。
 
+### 2026-12-11 第八十二批（feat：批F OCR 参数微调 8 个 —— 真落到投影分段/匹配严格度/字典加密）
+
+**为什么做**：dx 的 06-ocr 分类里有一组「识别微调」开关（行距/列距/词距/行高/精确匹配/免字库间距/字典密码）。
+OP 这些参数根本没有，识别效果不好时用户只能改图。本批把 8 个开关补齐，并且**每一个都真正作用到
+分段或匹配逻辑上**，不是存变量的假接口——每个参数都有「改参数 → 结果变 → 改回 → 复原」的三段式用例。
+
+**一、8 个新导出（裸名，`extern "C"` 块内）**
+
+| 导出 | 落点 |
+|---|---|
+| `OpSetMinColGap` | `libop/image/ImageSearchAlgorithms.cpp` `binshadowx` 的 `gap_need`（连续空白列下限） |
+| `OpSetMinRowGap` | 同文件 `binshadowy` 的 `gap_need`（连续空白行下限） |
+| `OpSetWordGap` | `binshadowx` 尾部的相邻块合并阈值 |
+| `OpSetWordLineHeight` | `get_rois` 的词块高度上限过滤 |
+| `OpSetExactOcr` | `bin_ocr` 强制走逐位全等的 `_bin_ocr`，关掉形近容错 |
+| `OpSetColGapNoDict` / `OpSetRowGapNoDict` | 免字库路径（`OpGetWordsNoDict` → `get_rois(5,…)`）专用阈值，优先于通用值 |
+| `OpSetDictPwd` | `.dict` 文件级加解密：AES-256-GCM + PBKDF2-HMAC-SHA256(100k)，容器 `opdictv1` |
+
+参数是**进程级全局状态**（`libop/ocr/OcrTuning.h` 单例 + `std::atomic`），与 `SetSimMode` 那批既有开关口径一致；
+`-1` = 未设置走历史默认。读回走 `OcrLastProfile` 的 JSON 新字段 `"tuning": {...}`（**密码只回 `dict_pwd_set`/`dict_pwd_len`，
+明文绝不进 JSON**，用例专门断言 json 里搜不到密码串）。
+
+**二、两条容易漏的配套设施**
+- **参数变化必须让 OCR 记忆缓存失效**：`ImageSearchService::ocr_memo_match` 加了
+  `_ocr_memo_tuning_fp != tuning::fingerprint()`。不加指纹的话，改了参数还吐缓存里的旧结果，
+  参数看起来就像完全没生效（`TuningChangeInvalidatesOcrMemo` 用例锁这条）。
+- **设了密码就不能回落明文**：`Dictionary::read_binary_dict` 在密码非空时只走解封路径，
+  解封失败直接返回失败，不再退给大漠文本解析器——否则「密码错」会被文本解析吃成 0 条，加密形同虚设。
+
+**三、验证**
+- 构建 exit 0；`dumpbin -exports` 8 个名字全裸名，整个导出表 `?` 修饰名 **0 条**。
+- `OcrTuningTest` **11 条全 PASS**（自造 1bpp 点阵图，不依赖 testdata）。
+- **8 处变异自查全部按预期变红、还原回绿**：无视 gap 配置（4 红）、word_gap 写 0、max_word_h 写 -1、
+  删掉 exact 判据、写字典无视密码、memo 指纹恒等、profile 硬写 -1、去掉区间校验。
+- 全量回归 **910 tests / 891 PASSED / 0 FAILED**（19 SKIPPED + 7 DISABLED），对比批E 899/880 正好 +11/+11。
+
+**四、已知边界**
+- `word_gap` / `word_line_height` 的语义落在**字块（word rect）**而非字符：本仓库投影分段只切到字块级，
+  且字模是定尺度点阵、不做字高归一化，所以 `word_line_height` 实现为「词块高度上限过滤」而不是像素级缩放。
+  两点都写进了 `include/op_c_api.h` 注释。
+- `dict_pwd` 只作用于 `.dict` 文件的读写（`OpSaveDict`/`OpSetDict`），内存字库路径不落盘，加密无意义。
+- 「有密码就必须都对」：设了密码后读明文 `.dict` 会失败（有意为之），混用需显式清空密码。
+- `OpSetWordLineHeight(0)` 是合法值且会把所有词块过滤光（上限为 0 什么都不留）；未设置须传 `-1`。
+- `*_no_dict` 与通用值是单向回落（专用 `-1` → 通用值 → 历史默认 1），不做 max/min 合成。
+- 参数是进程级共享，多实例并发识别时会互相影响（无 per-handle 通道可用）。
+
 ### 2026-12-11 第八十一批（feat：批E 内存类型化搜索 4 + 进程管理侧 5，顺手修掉 FindData 的堆写越界）
 
 **为什么做**：dx 的 12-memory 分类里，用户拿到的找值接口是按类型（整数/浮点/字符串）给的，OP 只有

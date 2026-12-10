@@ -335,6 +335,9 @@ class ImageSearchService : public ImageSearchAlgorithms {
     double _ocr_memo_sim = 0;
     // 设置指纹：当前字库槽 + 颜色路径三开关 + 二值化预处理四参数（变更即失配，无需手动失效）。
     int _ocr_memo_dict_idx = -1;
+    // 批 F（2026-12-11）：OCR 8 项参数 + 字典密码的指纹。任一项变化都必须让帧 memo 失配，
+    // 否则"改完参数还命中旧缓存"，参数看起来就像没生效。
+    uint64_t _ocr_memo_tuning_fp = 0;
     double _ocr_memo_pre_scale = 1.0;
     bool _ocr_memo_bridge = false;
     bool _ocr_memo_auto_pick = false;

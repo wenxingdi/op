@@ -178,10 +178,13 @@ class ImageSearchAlgorithms {
 
     int get_bk_color(inputbin bin);
 
+    // 批 F（2026-12-11）：no_dict=true 走"免字库路径"的间距覆盖值
+    // （SetRowGapNoDict / SetColGapNoDict），false 用通用值（SetMinRowGap / SetMinColGap）；
+    // 两者都没设置时退回原有硬编码常量，逐位保持历史行为。
     // 垂直方向投影,投到x轴
-    void binshadowx(const rect_t &rc, std::vector<rect_t> &out_put);
+    void binshadowx(const rect_t &rc, std::vector<rect_t> &out_put, bool no_dict = false);
     // 水平方向投影，投到(y)轴
-    void binshadowy(const rect_t &rc, std::vector<rect_t> &out_put);
+    void binshadowy(const rect_t &rc, std::vector<rect_t> &out_put, bool no_dict = false);
 
     // ocr 完全匹配模式
     void _bin_ocr(const Dictionary &dict, std::map<point_t, ocr_rec_t> &ps);
@@ -198,8 +201,9 @@ class ImageSearchAlgorithms {
     void bgr2binarybk(const vector<color_df_t> &bk_colors);
     // 图像裁剪
     bool bin_image_cut(int min_word_h, const rect_t &inrc, rect_t &outrc);
-    void get_rois(int min_word_h, std::vector<rect_t> &vroi);
-    void get_rois(int min_word_w, int min_word_h, int padding, std::vector<rect_t> &vroi);
+    // no_dict 同 binshadowx/binshadowy（免字库路径的间距覆盖值）。
+    void get_rois(int min_word_h, std::vector<rect_t> &vroi, bool no_dict = false);
+    void get_rois(int min_word_w, int min_word_h, int padding, std::vector<rect_t> &vroi, bool no_dict = false);
     // ocr识别，返回识别到的字及对应坐标
 
     void bin_ocr(const Dictionary &dict, double sim, std::map<point_t, ocr_rec_t> &ps);

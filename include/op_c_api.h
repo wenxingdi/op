@@ -626,6 +626,43 @@ OP_C_API int OP_CALL OpOcrWarmup(op_handle handle);
 OP_C_API int OP_CALL OpSetOcrMemoEnabled(op_handle handle, int enable);
 OP_C_API int OP_CALL OpGetOcrMemoHits(op_handle handle);
 OP_C_API int OP_CALL OpGetOcrMemoMisses(op_handle handle);
+
+/* 【批 F 2026-12-11】OCR 参数微调 8 项。
+ *
+ * 统一语义：
+ *   value = -1  → 恢复默认（不干预，走历史行为，与从未调用完全等价）
+ *   value >= 0  → 生效；> 4096 视为非法（挡住无意义的间距和 int 溢出）
+ *   返回 1 = 已生效；返回 0 = 值非法（**原子性：现值保持不变**）或 handle 为空。
+ *   OpSetExactOcr 只接受 -1 / 0 / 1。
+ *   OpSetDictPwd(NULL 或空串) = 清除密码，回到明文读写。
+ *
+ * 当前值一律可从 OpOcrLastProfile(handle) 返回 JSON 的 "tuning" 对象读回
+ * （-1 表示未设置；字典密码只回 dict_pwd_set / dict_pwd_len，绝不回明文）。
+ *
+ * 各自的作用落点（"参数变了结果就变"的位置）：
+ *   OpSetMinRowGap / OpSetMinColGap
+ *       → 行/列投影分段时"最少连续空白行/列数"（ImageSearchAlgorithms::binshadowy/binshadowx）。
+ *         调大 = 更少、更长的行/列块（把被空隙切碎的行并起来）；调小到 1 = 历史行为。
+ *   OpSetWordGap
+ *       → 列分段之后，相邻字块间隙 <= N 就并成一个词块（同一行里的"词"粒度）。
+ *   OpSetWordLineHeight
+ *       → 词块高度上限，超过就被丢弃（多行粘成一坨/噪声块）。
+ *   OpSetExactOcr(1)
+ *       → 字库 OCR（OpOcr/OpOcrEx）强制走逐位精确匹配，忽略调用方传的相似度。
+ *   OpSetRowGapNoDict / OpSetColGapNoDict
+ *       → 免字库路径（OpGetWordsNoDict）专用，覆盖上面的 RowGap/ColGap；未设时回落到通用值。
+ *   OpSetDictPwd
+ *       → .dict 文件读写整体 AES-256-GCM 加密/解密（OpSaveDict 写密文、OpSetDict 读密文）。
+ *         设了密码后读到明文 .dict 或密码错 → 读失败，不会静默降级成明文。
+ */
+OP_C_API int OP_CALL OpSetMinRowGap(op_handle handle, int value);
+OP_C_API int OP_CALL OpSetMinColGap(op_handle handle, int value);
+OP_C_API int OP_CALL OpSetWordGap(op_handle handle, int value);
+OP_C_API int OP_CALL OpSetWordLineHeight(op_handle handle, int value);
+OP_C_API int OP_CALL OpSetExactOcr(op_handle handle, int value);
+OP_C_API int OP_CALL OpSetRowGapNoDict(op_handle handle, int value);
+OP_C_API int OP_CALL OpSetColGapNoDict(op_handle handle, int value);
+OP_C_API int OP_CALL OpSetDictPwd(op_handle handle, const wchar_t *password);
 // 旧式模型加载入口（保留兼容）。⚠ dll_name 形参实为**模型文件路径**（历史命名，不是 DLL）：
 // 如 SetYoloEngine("onnx", "D:/xx/best.onnx", "--task=detect")。
 // 新代码推荐 OpYoloLoadModel + OpYoloUseModel（命名模型平台，见下）。

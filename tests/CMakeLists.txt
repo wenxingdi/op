@@ -202,6 +202,9 @@ set(OP_TEST_SOURCES
   "asm_batch_test.cpp"
   # 字库模块修复（第六十一批 2026-11-23）：int16 溢出、空名覆盖、批量原子性、单条删除。
   "dict_batch_test.cpp"
+  # 批 F（2026-12-11）：OCR 参数微调 8 项 —— 每个参数都要"改值 → 结果变 → 改回 → 复原"，
+  # 并断言 OcrLastProfile 的 JSON 能读回。走 C API 导出层（与用户脚本同一入口）。
+  "ocr_tuning_test.cpp"
   # DPI 上下文一致性（第六十二批 2026-11-23）：DPI 不感知目标窗口上区域/坐标与截帧同口径。
   "dpi_context_test.cpp"
   # 时间轴层（批 E 2026-11-22）：录制 / 回放 / 监听 / 主从同步。
@@ -359,6 +362,10 @@ target_sources(op_test PRIVATE ${OP_TEST_SOURCES})
 # 与枚举函数，所以把实现 .cpp 再编一份进测试进程（同 shared_frame 的 header-only 思路）。
 target_sources(op_test PRIVATE "${PROJECT_SOURCE_DIR}/libop/net/VncAddr.cpp"
                                "${PROJECT_SOURCE_DIR}/libop/ocr/SharedDict.cpp"
+                               # 批 F（2026-12-11）：Dictionary.h 的读写要走 tuning::dict_pwd()，
+                               # 而 tuning 的实现在 ocr/OcrTuning.cpp（不在 op_x64 的导出面上），
+                               # 测试进程要直连实现才链得上（同 SharedDict 的做法）。
+                               "${PROJECT_SOURCE_DIR}/libop/ocr/OcrTuning.cpp"
                                "${PROJECT_SOURCE_DIR}/libop/net/VmwareBind.cpp"
                                "${PROJECT_SOURCE_DIR}/libop/hook/FakeActiveRule.cpp"
                                # --device 解析：纯逻辑、无 onnxruntime 头依赖，

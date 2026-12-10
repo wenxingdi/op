@@ -4,9 +4,12 @@
 #include "../base/Utils.h"
 #include "Image.h"
 #include "BitFunctions.h"
+// 批 F（2026-12-11）：SetDictPwd —— .dict 文件级加解密的密码来源与封装函数。
+#include "OcrTuning.h"
 #include <algorithm>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -445,13 +448,49 @@ struct Dictionary {
         if (s.empty())
             return;
 
+        // 批 F：设了密码时只可能是加密封装（二进制），不能再回落大漠文本解析 ——
+        // 否则"密码错"会被文本解析器吃成 0 条，调用方看不到真正的错误原因。
+        if (!tuning::dict_pwd().empty()) {
+            read_binary_dict(s);
+            return;
+        }
+
         // SetDict 的入口：优先识别 OP 二进制 .dict；不符合时再按大漠文本字库读取。
         if (read_binary_dict(s))
             return;
         read_dict_dm(s);
     }
 
+    // 批 F（SetDictPwd）：
+    //   密码为空 → 走下面的 read_binary_dict_plain，行为与历史逐字节一致（零风险）。
+    //   密码非空 → 文件必须是 AES-GCM 密封容器；解封失败（密码错 / 文件没加密）直接返回失败，
+    //              绝不"退回明文读"：否则 SetDictPwd 就是个摆设，加密也等于没加。
     bool read_binary_dict(const std::wstring &s) {
+        clear();
+        const std::string pwd = tuning::dict_pwd();
+        if (pwd.empty())
+            return read_binary_dict_plain(s);
+
+        std::ifstream file(s, std::ios::in | std::ios::binary);
+        if (!file.is_open())
+            return false;
+        const std::vector<char> raw((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        file.close();
+        if (raw.empty())
+            return false;
+
+        std::vector<uint8_t> plain;
+        if (!tuning::unseal_dict(reinterpret_cast<const uint8_t *>(raw.data()), raw.size(), pwd, plain))
+            return false;
+        // 解出来的明文就是标准 .dict 字节：交给内存解析器（它有完整的 v0/v1/v2 与越界校验）。
+        if (!read_binary_dict_memory(plain.data(), plain.size())) {
+            clear();
+            return false;
+        }
+        return true;
+    }
+
+    bool read_binary_dict_plain(const std::wstring &s) {
         clear();
         std::fstream file;
         file.open(s, std::ios::in | std::ios::binary);
@@ -652,6 +691,7 @@ struct Dictionary {
     // 空名字条无法用 v1/v2 布局表达，历来在写入时静默剔除 —— 这里把剔除数交给调用方，
     // 并在「一条都不剩」时返回失败：否则会出现「SaveDict 报成功、SetDict 读回 0 条」。
     // 条数超过 32767 才写 v2（头后多一个 int32），否则仍写 v1，保证旧 DLL 能读。
+    // 批 F：设了 SetDictPwd 时整体 AES-GCM 密封（对应读取走 read_binary_dict 的解封分支）。
     bool write_dict(const std::wstring &s, long *dropped = nullptr) {
         if (dropped)
             *dropped = 0;
@@ -672,28 +712,48 @@ struct Dictionary {
         if (words.empty())
             return false;
 
-        std::fstream file;
-        file.open(s, std::ios::out | std::ios::binary);
-        if (!file.is_open())
-            return false;
-
         const bool extended = words.size() > kCompactMaxWords;
         info._this_ver = extended ? kVerExtended : kVerCompact;
         info._word_count = extended ? kExtendedMarker : static_cast<decltype(info._word_count)>(words.size());
         // 设置校验
 
         info._check_code = info._this_ver ^ info._word_count;
-        // 写入信息
-        file.write((char *)&info, sizeof(info));
+
+        // 批 F：先把明文布局序列化进内存，再决定"原样落盘"还是"整体密封后落盘"。
+        // 密码为空时 payload 就是历史字节流，写出去与改动前完全一致。
+        std::vector<char> payload;
+        payload.reserve(sizeof(info) + 4 + words.size() * (sizeof(word1_info) + 8));
+        payload.insert(payload.end(), reinterpret_cast<const char *>(&info),
+                       reinterpret_cast<const char *>(&info) + sizeof(info));
         if (extended) {
             const __int32 count32 = static_cast<__int32>(words.size());
-            file.write((char *)&count32, sizeof(count32));
+            payload.insert(payload.end(), reinterpret_cast<const char *>(&count32),
+                           reinterpret_cast<const char *>(&count32) + sizeof(count32));
         }
-        // 写入数据
         for (size_t i = 0; i < words.size(); i++) {
-            file.write((char *)&words[i].info, sizeof(word1_info));
-            file.write((char *)words[i].data.data(), static_cast<std::streamsize>(words[i].data.size()));
+            const char *head = reinterpret_cast<const char *>(&words[i].info);
+            payload.insert(payload.end(), head, head + sizeof(word1_info));
+            payload.insert(payload.end(), words[i].data.begin(), words[i].data.end());
         }
+
+        const std::string pwd = tuning::dict_pwd();
+        std::vector<uint8_t> sealed;
+        if (!pwd.empty()) {
+            sealed = tuning::seal_dict(std::string(payload.begin(), payload.end()), pwd);
+            // 密封算法不可用（BCrypt 被拒/内存不足）→ 返回失败，绝不把明文写到"加密字库"的位置上。
+            if (sealed.empty())
+                return false;
+        }
+
+        std::fstream file;
+        file.open(s, std::ios::out | std::ios::binary);
+        if (!file.is_open())
+            return false;
+
+        if (pwd.empty())
+            file.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+        else
+            file.write(reinterpret_cast<const char *>(sealed.data()), static_cast<std::streamsize>(sealed.size()));
         const bool written_ok = file.good();
         file.close();
         return written_ok;

@@ -12,6 +12,8 @@
 #include "../base/Utils.h"
 #include "binding/BindingSession.h"
 #include "image/Image.h"
+// 批 F（2026-12-11）：OCR 8 项微调参数的进程级状态（Set*w/Gap 系导出都落到这里）。
+#include "ocr/OcrTuning.h"
 // 图像句柄池（批次 D 2026-12-10）：OpCvImread/FromBuffer/Clone/GetInfo/GetData/Release 的实现底座。
 // 头文件自带 <opencv2/core.hpp>，与 op/OpOpenCv.cpp 同口径（OpenCV 已是硬依赖）。
 #include "../opencv/OpCvHandles.h"
@@ -1914,6 +1916,63 @@ int OP_CALL OpGetOcrMemoHits(op_handle handle) {
 
 int OP_CALL OpGetOcrMemoMisses(op_handle handle) {
     return call_ret(handle, [](op::Op &op, long *ret) { op.GetOcrMemoMisses(ret); });
+}
+
+// ---- 批 F（2026-12-11）：OCR 参数微调 8 项 -------------------------------------
+// 这 8 个设置是**进程级**的（不随 op_handle 走：一个进程通常只服务一个 OCR 配置），
+// 但仍要求 handle 非空 —— 传错句柄应该拿到 0，而不是悄悄改了全局状态。
+namespace {
+template <typename Fn> int tuning_set(op_handle handle, Fn &&fn) {
+    if (!handle)
+        return 0;
+    return fn() ? 1 : 0;
+}
+
+// 宽字符（UTF-16）→ UTF-8。字典密码按 UTF-8 字节串存储，
+// 避免 WCHAR 在不同编译器/绑定层下的编码歧义（同一密码必须解出同一密钥）。
+std::string wide_to_utf8(const wchar_t *w) {
+    if (!w || !*w)
+        return std::string();
+    const int need = ::WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
+    if (need <= 1)
+        return std::string();
+    std::string out(static_cast<size_t>(need), '\0');
+    ::WideCharToMultiByte(CP_UTF8, 0, w, -1, &out[0], need, nullptr, nullptr);
+    out.resize(static_cast<size_t>(need - 1)); // 去掉末尾的 '\0'
+    return out;
+}
+} // namespace
+
+int OP_CALL OpSetMinRowGap(op_handle handle, int value) {
+    return tuning_set(handle, [value]() { return op::ocr::tuning::set_min_row_gap(value); });
+}
+
+int OP_CALL OpSetMinColGap(op_handle handle, int value) {
+    return tuning_set(handle, [value]() { return op::ocr::tuning::set_min_col_gap(value); });
+}
+
+int OP_CALL OpSetWordGap(op_handle handle, int value) {
+    return tuning_set(handle, [value]() { return op::ocr::tuning::set_word_gap(value); });
+}
+
+int OP_CALL OpSetWordLineHeight(op_handle handle, int value) {
+    return tuning_set(handle, [value]() { return op::ocr::tuning::set_word_line_height(value); });
+}
+
+int OP_CALL OpSetExactOcr(op_handle handle, int value) {
+    return tuning_set(handle, [value]() { return op::ocr::tuning::set_exact_ocr(value); });
+}
+
+int OP_CALL OpSetRowGapNoDict(op_handle handle, int value) {
+    return tuning_set(handle, [value]() { return op::ocr::tuning::set_row_gap_no_dict(value); });
+}
+
+int OP_CALL OpSetColGapNoDict(op_handle handle, int value) {
+    return tuning_set(handle, [value]() { return op::ocr::tuning::set_col_gap_no_dict(value); });
+}
+
+int OP_CALL OpSetDictPwd(op_handle handle, const wchar_t *password) {
+    return tuning_set(handle, [&]() { return op::ocr::tuning::set_dict_pwd(wide_to_utf8(password)); });
 }
 
 int OP_CALL OpSetYoloEngine(op_handle handle, const wchar_t *path_of_engine, const wchar_t *dll_name,

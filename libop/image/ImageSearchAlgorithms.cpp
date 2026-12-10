@@ -1,5 +1,7 @@
 // #include "stdafx.h"
 #include "ImageSearchAlgorithms.h"
+// 批 F（2026-12-11）：行/列分段阈值、词内合并、WordLineHeight、精确匹配开关的进程级设置。
+#include "ocr/OcrTuning.h"
 #include <intrin.h>
 #include <emmintrin.h>
 
@@ -1310,7 +1312,7 @@ void ImageSearchAlgorithms::bgr2binarybk(const vector<color_df_t> &bk_colors) {
 }
 
 // 垂直方向投影到x轴
-void ImageSearchAlgorithms::binshadowx(const rect_t &rc, std::vector<rect_t> &out_put) {
+void ImageSearchAlgorithms::binshadowx(const rect_t &rc, std::vector<rect_t> &out_put, bool no_dict) {
     // qDebug("in x rc:%d,%d,%d,%d", rc.x1, rc.y1, rc.x2, rc.y2);
     out_put.clear();
     // ys.clear();
@@ -1328,31 +1330,45 @@ void ImageSearchAlgorithms::binshadowx(const rect_t &rc, std::vector<rect_t> &ou
         }
     }
 
+    // 批 F（SetMinColGap / SetColGapNoDict）：列切分所需的"连续空白列数"下限。
+    // 未设置 → gap_need = 1 且 endindex 取"第一个空白列"，与原实现逐位等价；
+    // 设成 N>1 时，宽度 < N 的空隙被跨过（同一列块），切点落在空白段起点。
+    const int gap_cfg = op::ocr::tuning::effective_col_gap(no_dict);
+    // 注意：本 TU 里 windows.h 的 max 宏会吃掉 std::max，这里用三元表达式避开。
+    const int gap_need = gap_cfg >= 1 ? gap_cfg : 1;
+
     int startindex = 0;
     int endindex = 0;
+    int blank_start = -1; // 当前连续空白段的起点；-1 = 不在空白段内
     bool inblock = false; // 是否遍历到字符位置
     rect_t roi;
     for (int j = rc.x1; j < rc.x2; j++) {
-        if (!inblock && vx[j] != 0) // 进入有字符区域
+        if (vx[j] != 0) // 进入有字符区域（或空白段被打断）
         {
-            inblock = true;
-            startindex = j;
-            // std::cout << "startindex:" << startindex << std::endl;
+            if (!inblock) {
+                inblock = true;
+                startindex = j;
+            }
+            blank_start = -1;
+            continue;
         }
-        // if (inblock&&vx[j] == 0) //进入空白区
-        else if (inblock && vx[j] == 0 && j - startindex >= MIN_CUT_W) // 进入空白区域，且宽度不小于1
-        {
-            endindex = j;
-            inblock = false;
-            // Mat roi = binary.colRange(startindex, endindex + 1);
+        // 以下都是空白列
+        if (!inblock)
+            continue;
+        if (blank_start < 0)
+            blank_start = j;
+        // 空白还不够长，或块宽还没到下限 → 继续往后看
+        if (j - blank_start + 1 < gap_need || j - startindex < MIN_CUT_W)
+            continue;
 
-            roi.x1 = startindex;
-            roi.y1 = rc.y1;
-            roi.x2 = endindex;
-            roi.y2 = rc.y2;
-            // qDebug("out xrc:%d,%d,%d,%d", roi.x1, roi.y1, roi.x2, roi.y2);
-            out_put.push_back(roi);
-        }
+        endindex = gap_need <= 1 ? j : blank_start;
+        inblock = false;
+        blank_start = -1;
+        roi.x1 = startindex;
+        roi.y1 = rc.y1;
+        roi.x2 = endindex;
+        roi.y2 = rc.y2;
+        out_put.push_back(roi);
     }
     // special case
     if (inblock) {
@@ -1362,9 +1378,29 @@ void ImageSearchAlgorithms::binshadowx(const rect_t &rc, std::vector<rect_t> &ou
         roi.y2 = rc.y2;
         out_put.push_back(roi);
     }
+
+    // 批 F（SetWordGap）：把间隙 <= word_gap 的相邻列块并成一个词块。
+    // 未设置（<= 0）时一条也不动，records 与改动前完全相同。
+    // 用"相邻块之间的空白列数"（x2 是开区间右端）判定，与上面的切分阈值天然同口径。
+    const int word_gap = op::ocr::tuning::effective_word_gap();
+    if (word_gap > 0 && out_put.size() > 1) {
+        std::vector<rect_t> merged;
+        merged.reserve(out_put.size());
+        rect_t cur = out_put.front();
+        for (size_t i = 1; i < out_put.size(); ++i) {
+            if (out_put[i].x1 - cur.x2 <= word_gap) {
+                cur.x2 = out_put[i].x2;
+            } else {
+                merged.push_back(cur);
+                cur = out_put[i];
+            }
+        }
+        merged.push_back(cur);
+        out_put.swap(merged);
+    }
 }
 // 投影到y轴
-void ImageSearchAlgorithms::binshadowy(const rect_t &rc, std::vector<rect_t> &out_put) {
+void ImageSearchAlgorithms::binshadowy(const rect_t &rc, std::vector<rect_t> &out_put, bool no_dict) {
     // qDebug("in y rc:%d,%d,%d,%d", rc.x1, rc.y1, rc.x2, rc.y2);
     out_put.clear();
     // 是否为白色或者黑色根据二值图像的处理得来
@@ -1382,30 +1418,44 @@ void ImageSearchAlgorithms::binshadowy(const rect_t &rc, std::vector<rect_t> &ou
         }
     }
 
+    // 批 F（SetMinRowGap / SetRowGapNoDict）：同 binshadowx 的列切分，这里是"连续空白行数"。
+    const int gap_cfg = op::ocr::tuning::effective_row_gap(no_dict);
+    // 注意：本 TU 里 windows.h 的 max 宏会吃掉 std::max，这里用三元表达式避开。
+    const int gap_need = gap_cfg >= 1 ? gap_cfg : 1;
+
     // std::vector<Mat> result;
     int startindex = 0;
     int endindex = 0;
+    int blank_start = -1; // 当前连续空白行的起点；-1 = 不在空白段内
     bool inblock = false; // 是否遍历到字符位置
     rect_t roi;
     for (int i = rc.y1; i < rc.y2; i++) {
-        if (!inblock && vy[i] != 0) // 进入有字符区域
+        if (vy[i] != 0) // 进入有字符区域（或空白段被打断）
         {
-            inblock = true;
-            startindex = i;
-            // std::cout << "startindex:" << startindex << std::endl;
+            if (!inblock) {
+                inblock = true;
+                startindex = i;
+            }
+            blank_start = -1;
+            continue;
         }
-        // if (inblock&&vy[i] == 0) //进入空白区
-        if (inblock && vy[i] == 0 && i - startindex >= MIN_CUT_H) // 进入空白区,且高度不小于1
-        {
-            endindex = i;
-            inblock = false;
+        // 以下都是空白行
+        if (!inblock)
+            continue;
+        if (blank_start < 0)
+            blank_start = i;
+        if (i - blank_start + 1 < gap_need || i - startindex < MIN_CUT_H)
+            continue;
 
-            roi.x1 = rc.x1;
-            roi.y1 = startindex;
-            roi.x2 = rc.x2;
-            roi.y2 = endindex;
-            out_put.push_back(roi);
-        }
+        endindex = gap_need <= 1 ? i : blank_start;
+        inblock = false;
+        blank_start = -1;
+
+        roi.x1 = rc.x1;
+        roi.y1 = startindex;
+        roi.x2 = rc.x2;
+        roi.y2 = endindex;
+        out_put.push_back(roi);
     }
 
     if (inblock) {
@@ -1472,28 +1522,34 @@ bool ImageSearchAlgorithms::bin_image_cut(int min_word_h, const rect_t &inrc, re
     return outrc.valid();
 }
 
-void ImageSearchAlgorithms::get_rois(int min_word_h, std::vector<rect_t> &vroi) {
+void ImageSearchAlgorithms::get_rois(int min_word_h, std::vector<rect_t> &vroi, bool no_dict) {
     vroi.clear();
     if (_binary.empty())
         return;
+
+    // 批 F（SetWordLineHeight）：> 0 时丢弃高度超限的词块（通常是多行粘成一坨）。
+    const int max_word_h = op::ocr::tuning::effective_word_line_height();
 
     std::vector<rect_t> vrcx, vrcy;
     rect_t rc;
     rc.x1 = rc.y1 = 0;
     rc.x2 = _binary.width;
     rc.y2 = _binary.height;
-    binshadowy(rc, vrcy);
+    binshadowy(rc, vrcy, no_dict);
     for (size_t i = 0; i < vrcy.size(); ++i) {
-        binshadowx(vrcy[i], vrcx);
+        binshadowx(vrcy[i], vrcx, no_dict);
         for (size_t j = 0; j < vrcx.size(); ++j) {
             if (vrcx[j].width() >= min_word_h && !bin_image_cut(min_word_h, vrcx[j], vrcx[j]))
+                continue;
+            if (max_word_h > 0 && vrcx[j].height() > max_word_h)
                 continue;
             vroi.push_back(vrcx[j]);
         }
     }
 }
 
-void ImageSearchAlgorithms::get_rois(int min_word_w, int min_word_h, int padding, std::vector<rect_t> &vroi) {
+void ImageSearchAlgorithms::get_rois(int min_word_w, int min_word_h, int padding, std::vector<rect_t> &vroi,
+                                     bool no_dict) {
     vroi.clear();
     if (_binary.empty())
         return;
@@ -1501,17 +1557,21 @@ void ImageSearchAlgorithms::get_rois(int min_word_w, int min_word_h, int padding
     min_word_w = max(1, min_word_w);
     min_word_h = max(1, min_word_h);
     padding = max(0, padding);
+    // 批 F（SetWordLineHeight）：同两参版本。
+    const int max_word_h = op::ocr::tuning::effective_word_line_height();
 
     std::vector<rect_t> vrcx, vrcy;
     rect_t rc(0, 0, _binary.width, _binary.height);
-    binshadowy(rc, vrcy);
+    binshadowy(rc, vrcy, no_dict);
     for (const auto &line_rc : vrcy) {
-        binshadowx(line_rc, vrcx);
+        binshadowx(line_rc, vrcx, no_dict);
         for (auto word_rc : vrcx) {
             rect_t cut_rc;
             if (!bin_image_cut(min_word_h, word_rc, cut_rc))
                 continue;
             if (cut_rc.width() < min_word_w || cut_rc.height() < min_word_h)
+                continue;
+            if (max_word_h > 0 && cut_rc.height() > max_word_h)
                 continue;
 
             cut_rc.x1 = max(0, cut_rc.x1 - padding);
@@ -1935,7 +1995,8 @@ void ImageSearchAlgorithms::bin_ocr(const Dictionary &dict, double sim, std::map
     _record.create(_binary.width, _binary.height);
     memset(_record.data(), 0, sizeof(uchar) * _record.width * _record.height);
 
-    if (sim > 1.0 - 1e-5) {
+    if (sim > 1.0 - 1e-5 || op::ocr::tuning::exact_ocr_forced()) {
+        // 批 F（SetExactOcr=1）：忽略调用方给的相似度，强制走逐位精确匹配分支。
         _bin_ocr(dict, ps);
     } else {
         sim = 0.5 + sim / 2;

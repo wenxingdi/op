@@ -3,6 +3,7 @@
 #include "../base/Utils.h"
 #include "../json/JsonValue.h"
 #include "../ocr/OcrService.h"
+#include "../ocr/OcrTuning.h"
 #include "../ocr/SharedDict.h"
 #include <algorithm>
 #include <array>
@@ -1201,7 +1202,8 @@ bool ImageSearchService::ocr_memo_match(const char *kind, const wstring &color, 
     if (_ocr_memo_dict_idx != _curr_idx || _ocr_memo_pre_scale != _ocr_pre_scale ||
         _ocr_memo_bridge != _ocr_bridge || _ocr_memo_auto_pick != _ocr_auto_pick_color ||
         _ocr_memo_bp_mode != _binary_preprocess_mode || _ocr_memo_bp_iso != _binary_isolated_threshold ||
-        _ocr_memo_bp_area != _binary_min_component_area || _ocr_memo_bp_gap != _binary_bridge_gap)
+        _ocr_memo_bp_area != _binary_min_component_area || _ocr_memo_bp_gap != _binary_bridge_gap ||
+        _ocr_memo_tuning_fp != op::ocr::tuning::fingerprint())
         return false;
     return true;
 }
@@ -1225,6 +1227,7 @@ void ImageSearchService::ocr_memo_store(const char *kind, const wstring &color, 
     _ocr_memo_bp_iso = _binary_isolated_threshold;
     _ocr_memo_bp_area = _binary_min_component_area;
     _ocr_memo_bp_gap = _binary_bridge_gap;
+    _ocr_memo_tuning_fp = op::ocr::tuning::fingerprint();
     _ocr_memo_ret = ret;
     _ocr_memo_out = out;
 }
@@ -2275,6 +2278,26 @@ long ImageSearchService::ocr_last_profile(std::wstring &out_json) {
     root.obj.push_back(key(L"upscale", boolv(p.upscale)));
     root.obj.push_back(key(L"oscale", num(double(p.oscale))));
     root.obj.push_back(key(L"rec_width", num(double(p.rec_width))));
+
+    // 批 F（2026-12-11）：8 项 OCR 微调参数的当前值。放在 profile 里而不是单开接口，
+    // 是为了让脚本"跑完一次识别 → 读 profile"就能确认参数真的被引擎看到了。
+    // 语义：-1 = 未设置（走历史默认）；dict 密码只回 set/len，**绝不回明文**。
+    {
+        const op::ocr::tuning::snapshot_t t = op::ocr::tuning::get();
+        Value tuning_obj;
+        tuning_obj.type = Type::Object;
+        tuning_obj.obj.push_back(key(L"min_row_gap", num(double(t.min_row_gap))));
+        tuning_obj.obj.push_back(key(L"min_col_gap", num(double(t.min_col_gap))));
+        tuning_obj.obj.push_back(key(L"word_gap", num(double(t.word_gap))));
+        tuning_obj.obj.push_back(key(L"word_line_height", num(double(t.word_line_height))));
+        tuning_obj.obj.push_back(key(L"exact_ocr", num(double(t.exact_ocr))));
+        tuning_obj.obj.push_back(key(L"row_gap_no_dict", num(double(t.row_gap_no_dict))));
+        tuning_obj.obj.push_back(key(L"col_gap_no_dict", num(double(t.col_gap_no_dict))));
+        tuning_obj.obj.push_back(key(L"dict_pwd_set", boolv(t.dict_pwd_set)));
+        tuning_obj.obj.push_back(key(L"dict_pwd_len", num(double(t.dict_pwd_len))));
+        root.obj.push_back(key(L"tuning", std::move(tuning_obj)));
+    }
+
     out_json = op::json::Stringify(root);
     return p.valid ? 1 : 0;
 }

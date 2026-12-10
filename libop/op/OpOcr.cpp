@@ -374,7 +374,8 @@ void op::Op::GetWordsNoDict(long x1, long y1, long x2, long y2, const wchar_t *c
         m_context->image_proc.str2binaryfbk(color_text);
         std::vector<rect_t> vroi;
         // 魔法数 5：单参 get_rois 的 min 语义实为"最小字宽"（见 OC7 文档正名），即过滤宽度 <5 的碎块
-        m_context->image_proc.get_rois(5, vroi);
+        // 批 F：末位 true = 免字库路径，让 SetRowGapNoDict / SetColGapNoDict 覆盖通用行/列间距。
+        m_context->image_proc.get_rois(5, vroi, true);
         // 直接走 FetchWordFromBinary 复用上面已二值化的 _binary：
         // 若调 FetchWord 则每字重跑一次 str2pointbinaryfbk（整区域二值化+去噪），N 字 = N+1 次全扫描。
         // 顺带统一了行为：首个字原本用未去噪的 _binary、其余字用去噪后的重算结果，现在全部用同一份。
