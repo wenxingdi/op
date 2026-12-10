@@ -4049,6 +4049,31 @@ op_algorithm_windows_test.cpp）在位。
 
 ## [Unreleased] — 2026-09
 
+### 2026-12-10（收尾 · 4-A 收尾验证 + 冷备份基线 + 指南更正）
+
+**背景**：15:23 有一次未收尾的构建（`op_c_api_x64.dll` 全量重编但未跑回归、未同步 release、未重新部署），
+且 `三版本对照与恢复指南` 有三处过时结论。本轮按序收尾。
+
+**1) 4-A 构建验证（onedll 分支）**
+- 回归实测：**807 用例 / 791 PASS / 15 SKIP / 1 FAILED**，耗时 125 s。
+- 15 SKIP 全为环境项：`IntegrationTest.BindUnbindFurMarkIfPresent` 1 + `WgcTest.*` 8（Win10 进程级熔断，有意设计）+ `OpenCvTest.*` 6（缺真实照片素材）。
+- 唯一 FAILED `RegistryApiTest.StringAndDwordRoundTrip` **定位为本机环境故障，非回归**：断言落在 `tests/crypto_draw_test.cpp` 的"清理后必须读不到"，而本机 `RegDeleteTreeW` / `RegDeleteKeyW` 对 HKCU 任意子键恒返回 `31`（ERROR_GEN_FAILURE，"A device attached to the system is not functioning."），`reg.exe` 与 PowerShell `Remove-Item` 同样失败——该键根本删不掉，测试末尾断言必然红。同一用例在 `op` 分支因环境判据命中而 SKIP。`op` 与 `onedll` 的测试源码 `diff --strip-trailing-cr` 为 **0 行**，排除新增回归。
+- 产物时间线核对（PE TimeDateStamp）：线上部署件与 `smoke_isolated` 均为 06:25:47 同款；15:23 构建为 07:24:04 全量重编。`release-2026-12-10/` 里留的是 11:14 早期件（65.9 MB），未被覆盖。
+- 已同步 release 并重新部署 5 处，sha1 全为 `a9c8d0c04b71acf9ae450c668d49a663efa3a1e5`。
+- **冷加载验证**：仅含 `op_c_api_x64.dll` + `op_x64.dll` + `op_test.exe` 的临时目录内跑 `OpTest.VersionIsNotEmpty` → `Version: 5.2.0`，4/4 PASS。（只拷 `op_c_api_x64.dll` 一个会 `0xC0000135`，因 `op_test.exe` 还依赖 `op_x64.dll`。）
+
+**2) 新冷备份基线**
+- `backup/make_backup.py` 扩展：新增 `onedll-bin/` 快照源（此前只备 `op/bin/x64`，即 master 分支产物，**与线上部署件不是同一个东西**）；manifest 增加 `branch_refs`，记录 master / perf / min / onedll 四条平行分支各自的 commit 与 worktree 路径；`worktree` 名与分支名不同名（`op-perf` / `op-min`），用显式映射表而非字符串拼接。
+- 产物 `backup/2026-12-10_stable/`：1010 MB / 50 项，`--verify` 通过 0 异常；两个 bundle 均 `records a complete history`。
+
+**3) 指南更正（提交 4292417）**
+- HEAD 锚点：master `539229c`→`99ad158`，onedll `3a0f3ff`→`a882379`；删除"`3a0f3ff` 待补推"（四条分支均已与远端逐 sha 一致）。
+- 补记 master 与 perf 是**平行**关系（非父子），三条变体分支各落后 master 7 个提交、都不含 `9e4b93c`/`e077f5c`/`3e0d05d` 三个录制提交 —— 因此变体 DLL 没有 `OpInputRecordSystem*` 符号，是设计取舍而非回归。
+- 回归口径统一，附 SKIP 构成与 FAILED 定性。
+- 部署路径更正为 `D:\AutoPro\OPTool`（迁移后 `D:\GMPLUG\GMAJ\_dev\OPTool\` 已不存在，原记录的 `_smoke_extra` 路径未重建）。
+- 铁律由 3 条增至 5 条：新增"`op_test.exe` 冷加载需两个 DLL"与"本机 HKCU 子键删不掉"。
+
+
 ### 2026-12-10（第八批 · 键鼠录制：录真人操作 + 轨迹补点）
 
 **背景**：用户反馈"目前的键鼠录制只能是 OP 自身的事件输入，通用性太低，我需要的是录制用户的随机键鼠操作，并且完美复原轨迹"。核查确认原 `InputRecord` 只录 OP 自己调用输入 API 产生的事件（事件源在 `WinMouse::trace_move` / `KeyboardBackend::trace_key` 的出口），用户手动操作时 OP 不在调用栈上，**一条都录不到** —— 不是参数问题，是事件来源接错了。
