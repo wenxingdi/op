@@ -746,7 +746,9 @@ void cv_match_capture_run(op::binding::BindingSession &bkproc, op::image::ImageS
     opcv::Region region;
     int origin_x = 0;
     int origin_y = 0;
-    if (!opcv::bridge::CaptureRegion(bkproc, image_proc, x, y, width, height, source, region, origin_x, origin_y))
+    const bool captured =
+        opcv::bridge::CaptureRegion(bkproc, image_proc, x, y, width, height, source, region, origin_x, origin_y);
+    if (!captured)
         return;
     fn(source, region, origin_x, origin_y);
 }

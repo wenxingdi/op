@@ -3013,13 +3013,20 @@ long ImageSearchService::find_str_mem(const std::wstring &handle, const std::wst
 
     // 复用 P1 的匹配内核：临时把 _src 指向这份像素。
     // 保存并恢复原 _src，避免污染同一 ImageSearchService 实例的后续屏幕调用。
+    // 这里改用零拷贝借用（原先 `_src = *img` 是整图深拷贝，1600x900 每次约 5.6ms）。
     Image saved = std::move(_src);
-    _src = *img; // Image 拷贝构造是深拷贝（create + memcpy）
+    std::shared_ptr<Image> saved_holder = std::move(_src_holder);
+    set_borrowed_source(img);
     struct RestoreGuard {
         Image *target;
         Image *saved;
-        ~RestoreGuard() { *target = std::move(*saved); }
-    } guard{&_src, &saved};
+        std::shared_ptr<Image> *target_holder;
+        std::shared_ptr<Image> *saved_holder;
+        ~RestoreGuard() {
+            *target = std::move(*saved);
+            *target_holder = std::move(*saved_holder);
+        }
+    } guard{&_src, &saved, &_src_holder, &saved_holder};
 
     return find_str_batch(json_targets, L"", sim, out_json);
     return find_str_batch(json_targets, L"", sim, out_json);

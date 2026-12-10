@@ -4,10 +4,16 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <chrono>
+#include <cstdlib>
+#include <fstream>
+#include <thread>
+#include <vector>
 
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/geometry.hpp>
 #include <opencv2/imgproc.hpp>
+
 
 namespace opcv::helpers {
 
@@ -359,67 +365,71 @@ bool findFirstTemplateMatch(
         return false;
     };
 
-    auto match_and_scan_tile = [&](const cv::Rect &source_tile, int tile_offset_x, int tile_offset_y) {
-        const cv::Mat tile_source = norm_source(source_tile);
-        cv::Mat match_result;
-        if (!norm_mask.empty()) {
-            cv::matchTemplate(tile_source, norm_templ, match_result, method, norm_mask);
-        } else {
-            cv::matchTemplate(tile_source, norm_templ, match_result, method);
-        }
-        return scan_tile(match_result, tile_offset_x, tile_offset_y);
-    };
-
-    constexpr int kCandidateTileSpan = 128;
+    // 分块并行（2026-12-10 提效）：原来逐块串行"算 + 扫"，1366x768 全图要 50ms。
+    // 现在按"波"并行：一波最多 worker 块同时算，算完仍按搜索方向的次序逐块扫，命中即返回。
+    // 语义等价：方向次序、块内扫描次序、阈值判据全部不变；只是把原本要串行等待的后续块提前算了，
+    // 最坏情况（命中在波内第一块）多算 worker-1 块 —— 换来未命中/命中靠后时接近线性的加速。
+    const int kCandidateTileSpan = 128;
     const int candidate_cols = norm_source.cols - norm_templ.cols + 1;
     const int candidate_rows = norm_source.rows - norm_templ.rows + 1;
 
-    if (dir == SearchDirection::LeftToRight) {
-        for (int tile_x = 0; tile_x < candidate_cols; tile_x += kCandidateTileSpan) {
-            const int tile_cols = std::min(kCandidateTileSpan, candidate_cols - tile_x);
-            const cv::Rect source_tile(tile_x, 0, tile_cols + norm_templ.cols - 1, norm_source.rows);
-            if (match_and_scan_tile(source_tile, tile_x, 0)) {
-                return true;
-            }
-        }
-        return false;
-    }
+    struct TileJob {
+        cv::Rect source_tile;
+        int offset_x;
+        int offset_y;
+        cv::Mat match_result;
+    };
 
-    if (dir == SearchDirection::RightToLeft) {
-        for (int tile_x = ((candidate_cols - 1) / kCandidateTileSpan) * kCandidateTileSpan; tile_x >= 0;
-             tile_x -= kCandidateTileSpan) {
-            const int tile_cols = std::min(kCandidateTileSpan, candidate_cols - tile_x);
-            const cv::Rect source_tile(tile_x, 0, tile_cols + norm_templ.cols - 1, norm_source.rows);
-            if (match_and_scan_tile(source_tile, tile_x, 0)) {
-                return true;
-            }
-            if (tile_x == 0) {
-                break;
-            }
+    auto compute_tile = [&](TileJob &job) {
+        const cv::Mat tile_source = norm_source(job.source_tile);
+        if (!norm_mask.empty()) {
+            cv::matchTemplate(tile_source, norm_templ, job.match_result, method, norm_mask);
+        } else {
+            cv::matchTemplate(tile_source, norm_templ, job.match_result, method);
         }
-        return false;
-    }
+    };
 
-    if (dir == SearchDirection::BottomToTop) {
-        for (int tile_y = ((candidate_rows - 1) / kCandidateTileSpan) * kCandidateTileSpan; tile_y >= 0;
-             tile_y -= kCandidateTileSpan) {
+    std::vector<TileJob> jobs;
+    if (dir == SearchDirection::RightToLeft || dir == SearchDirection::LeftToRight) {
+        const int span = dir == SearchDirection::LeftToRight ? kCandidateTileSpan : -kCandidateTileSpan;
+        const int first = dir == SearchDirection::LeftToRight ? 0 : ((candidate_cols - 1) / kCandidateTileSpan) * kCandidateTileSpan;
+        for (int tile_x = first; tile_x >= 0 && tile_x < candidate_cols; tile_x += span) {
+            const int tile_cols = std::min(kCandidateTileSpan, candidate_cols - tile_x);
+            TileJob job;
+            job.source_tile = cv::Rect(tile_x, 0, tile_cols + norm_templ.cols - 1, norm_source.rows);
+            job.offset_x = tile_x;
+            job.offset_y = 0;
+            jobs.push_back(std::move(job));
+        }
+    } else {
+        const int span = dir == SearchDirection::TopToBottom ? kCandidateTileSpan : -kCandidateTileSpan;
+        const int first = dir == SearchDirection::TopToBottom ? 0 : ((candidate_rows - 1) / kCandidateTileSpan) * kCandidateTileSpan;
+        for (int tile_y = first; tile_y >= 0 && tile_y < candidate_rows; tile_y += span) {
             const int tile_rows = std::min(kCandidateTileSpan, candidate_rows - tile_y);
-            const cv::Rect source_tile(0, tile_y, norm_source.cols, tile_rows + norm_templ.rows - 1);
-            if (match_and_scan_tile(source_tile, 0, tile_y)) {
-                return true;
-            }
-            if (tile_y == 0) {
-                break;
-            }
+            TileJob job;
+            job.source_tile = cv::Rect(0, tile_y, norm_source.cols, tile_rows + norm_templ.rows - 1);
+            job.offset_x = 0;
+            job.offset_y = tile_y;
+            jobs.push_back(std::move(job));
         }
-        return false;
     }
 
-    for (int tile_y = 0; tile_y < candidate_rows; tile_y += kCandidateTileSpan) {
-        const int tile_rows = std::min(kCandidateTileSpan, candidate_rows - tile_y);
-        const cv::Rect source_tile(0, tile_y, norm_source.cols, tile_rows + norm_templ.rows - 1);
-        if (match_and_scan_tile(source_tile, 0, tile_y)) {
-            return true;
+    const size_t workers = std::min<size_t>(std::max<size_t>(1u, std::thread::hardware_concurrency()), 8);
+    for (size_t base = 0; base < jobs.size(); base += workers) {
+        const size_t wave_end = std::min(jobs.size(), base + workers);
+        std::vector<std::thread> helpers;
+        helpers.reserve(wave_end - base);
+        for (size_t index = base + 1; index < wave_end; ++index) {
+            helpers.emplace_back([&jobs, &compute_tile, index] { compute_tile(jobs[index]); });
+        }
+        compute_tile(jobs[base]);
+        for (auto &helper : helpers) {
+            helper.join();
+        }
+        for (size_t index = base; index < wave_end; ++index) {
+            if (scan_tile(jobs[index].match_result, jobs[index].offset_x, jobs[index].offset_y)) {
+                return true;
+            }
         }
     }
 

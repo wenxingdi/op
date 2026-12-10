@@ -267,12 +267,24 @@ endif()
 
 # 由模板生成 ocr_models.rc，把模型文件绝对路径注入资源（避免仓库迁移后路径失效）。
 set(_op_ocr_models_dir "${CMAKE_CURRENT_SOURCE_DIR}/../build/_deps/ocr_models")
+# 2026-12-10（op-onedll 单 DLL）：允许用 -DOP_OCR_MODELS_DIR= 指向 fp16 模型目录，
+# 把内嵌模型从 30.62MB 降到 15.44MB。精度先经脚本逐图比对（见 docs/单DLL_fp16_决策报告.md）。
+if(OP_OCR_MODELS_DIR)
+  set(_op_ocr_models_dir "${OP_OCR_MODELS_DIR}")
+  message(STATUS "OCR models dir overridden: ${_op_ocr_models_dir}")
+endif()
 # 2026-11-24：移除 V4 快档，仅保留 PP-OCRv6 small 单档
 set(OCR_MODEL_DET "${_op_ocr_models_dir}/PP-OCRv6_small_det.onnx")
 set(OCR_MODEL_REC "${_op_ocr_models_dir}/PP-OCRv6_small_rec.onnx")
 set(OCR_MODEL_KEYS "${_op_ocr_models_dir}/ppocrv6small_dict.txt")
 # CLS 方向分类（PP-LCNet x0.25 textline_ori，0/180 度）
 set(OCR_MODEL_CLS "${_op_ocr_models_dir}/PP-LCNet_x0.25_textline_ori.onnx")
+# rc 里的字符串字面量会把反斜杠当转义（`"D:\A"` 变成 `D:utoPro`），这里统一转成
+# 正斜杠再注入——CMake 的 file(GLOB)/rc 都能吃正斜杠，绕开转义问题（2026-12-10）。
+file(TO_CMAKE_PATH "${OCR_MODEL_DET}" OCR_MODEL_DET)
+file(TO_CMAKE_PATH "${OCR_MODEL_REC}" OCR_MODEL_REC)
+file(TO_CMAKE_PATH "${OCR_MODEL_CLS}" OCR_MODEL_CLS)
+file(TO_CMAKE_PATH "${OCR_MODEL_KEYS}" OCR_MODEL_KEYS)
 configure_file(
   "${CMAKE_CURRENT_SOURCE_DIR}/ocr/ocr_models.rc.in"
   "${CMAKE_CURRENT_BINARY_DIR}/ocr_models.rc"

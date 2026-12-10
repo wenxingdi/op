@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -27,7 +28,6 @@
 using namespace opcv::helpers;
 
 namespace {
-
 
 // 模板缓存条目，同时保存彩色版和灰度版。
 struct TemplateEntry {
@@ -251,8 +251,14 @@ void suppressOverlappingMatchResults(std::vector<opcv::MatchResult> &results, op
 
 constexpr int kPyramidMinRegionWidth = 960;
 constexpr int kPyramidMinRegionHeight = 540;
-constexpr int kPyramidMinTemplateSize = 32;
-constexpr int kPyramidMinCoarseTemplateSize = 16;
+// 2026-12-10（op-perf 提效）：模板尺寸门槛 32 -> 20、粗层门槛 16 -> 6。
+// 原值把 20x15 / 26x42 这类常见小图标挡在金字塔外，只能整屏做一次 3 通道
+// matchTemplate（实测 1366x768 区域 t0=36x30 走金字塔 49.8ms、20x15 走全分辨率
+// 59.5ms）。粗层最小 6 是硬约束：20x15 模板在 level-1 是 10x7，
+// buildPyramidLevels 要求尺寸 > 1 才继续降层，门槛卡 10 会让金字塔直接退化成单层。
+// 漏检风险由 level-0 精修兜底（粗层才用 kPyramidCoarseThresholdRelax 松弛）。
+constexpr int kPyramidMinTemplateSize = 20;
+constexpr int kPyramidMinCoarseTemplateSize = 6;
 constexpr int kPyramidMaxLevels = 4;
 constexpr int kPyramidCoarseCandidates = 12;
 constexpr int kPyramidAllCoarseCandidates = 256;
@@ -543,8 +549,10 @@ bool buildPyramidLevels(
 
         opcv::ImageHandle next_source;
         opcv::ImageHandle next_templ;
-        if (!resizeForPyramid(source, next_source_width, next_source_height, next_source) ||
-            !resizeForPyramid(templ, next_templ_width, next_templ_height, next_templ)) {
+        // 逐级从上一级缩小（而不是每级都从原图重算）：INTER_AREA 从原图缩到 1/4、1/8
+        // 比从 1/2 再缩贵一倍以上，1366x768 三层的建塔成本从 ~12ms 降到 ~5ms。
+        if (!resizeForPyramid(prev_source, next_source_width, next_source_height, next_source) ||
+            !resizeForPyramid(prev_templ, next_templ_width, next_templ_height, next_templ)) {
             return false;
         }
 
@@ -553,7 +561,8 @@ bool buildPyramidLevels(
 
         if (mask != nullptr) {
             opcv::ImageHandle next_mask;
-            if (!resizeMaskForPyramid(*mask, next_templ_width, next_templ_height, next_mask)) {
+            const opcv::ImageHandle &prev_mask = mask_levels.back();
+            if (!resizeMaskForPyramid(prev_mask, next_templ_width, next_templ_height, next_mask)) {
                 return false;
             }
             mask_levels.push_back(std::move(next_mask));
@@ -574,10 +583,14 @@ bool collectBestCandidates(
     opcv::MatchColorMode color_mode,
     size_t max_candidates,
     std::vector<opcv::MatchResult> &results,
-    bool *saturated = nullptr) {
+    bool *saturated = nullptr,
+    double *best_score_any = nullptr) {
     results.clear();
     if (saturated != nullptr) {
         *saturated = false;
+    }
+    if (best_score_any != nullptr) {
+        *best_score_any = -1.0;
     }
     if (max_candidates == 0) {
         return false;
@@ -591,10 +604,20 @@ bool collectBestCandidates(
     const double clamped_threshold = std::clamp(threshold, 0.0, 1.0);
     std::vector<opcv::MatchCandidate> filtered;
     filtered.reserve(candidates.size());
+    // 候选集已全量在手（collectRegionCandidates 不按阈值裁），顺手记下全局最高分：
+    // 阈值未过时调用方可以直接用它判"确定不命中"，不必退回阈值 0 再跑一遍 matchTemplate
+    // （实测粗层重复一遍就是 19ms）。
+    double observed_best = -1.0;
     for (const auto &candidate : candidates) {
+        if (candidate.score > observed_best) {
+            observed_best = candidate.score;
+        }
         if (candidate.score >= clamped_threshold) {
             filtered.push_back(candidate);
         }
+    }
+    if (best_score_any != nullptr) {
+        *best_score_any = observed_best;
     }
 
     if (filtered.empty()) {
@@ -639,6 +662,48 @@ static bool isDegenerateCorrelationTemplate(const cv::Mat &templ) {
     return stddev[0] <= 1e-6;
 }
 
+// 单次 matchTemplate 的行分带并行（2026-12-10 提效）。
+// 本机 vcpkg 的 OpenCV 没编并行框架（cvconfig.h 里 HAVE_TBB / HAVE_PTHREADS_PF 都是 undef），
+// cv::matchTemplate 实测 1366x768 全图单线程要 49ms。把输出行切成 N 段、每段源图多带
+// (templ.rows-1) 行重叠，模板窗口永不跨段 → 每段结果与串行逐位一致（数值完全相同）。
+// 用独立 std::thread 而不是全局 ThreadPool：分带有可能在 ThreadPool 的任务里被调用，
+// 再往同一个池 enqueue + wait 会死锁。
+static bool runMatchTemplateBanded(const cv::Mat &src, const cv::Mat &templ, cv::Mat &out, int method,
+                                   const cv::Mat &mask) {
+    const int out_rows = src.rows - templ.rows + 1;
+    const int out_cols = src.cols - templ.cols + 1;
+    if (out_rows < 128 || out_cols < 128)
+        return false; // 工作量太小，线程调度开销（~0.2ms）盖过收益
+    const size_t workers =
+        std::min<size_t>(std::max<size_t>(1u, std::thread::hardware_concurrency()), 8);
+    if (workers < 2)
+        return false;
+
+    out.create(out_rows, out_cols, CV_32F);
+    const int overlap = templ.rows - 1;
+    const int band = (out_rows + static_cast<int>(workers) - 1) / static_cast<int>(workers);
+
+    auto run_band = [&](int y0, int rows) {
+        const cv::Mat view = src(cv::Rect(0, y0, src.cols, rows + overlap));
+        cv::Mat band_out;
+        if (!mask.empty())
+            cv::matchTemplate(view, templ, band_out, method, mask);
+        else
+            cv::matchTemplate(view, templ, band_out, method);
+        band_out.copyTo(out.rowRange(y0, y0 + rows));
+    };
+
+    std::vector<std::thread> helpers;
+    for (int y = band; y < out_rows; y += band) {
+        const int rows = std::min(band, out_rows - y);
+        helpers.emplace_back(run_band, y, rows);
+    }
+    run_band(0, std::min(band, out_rows)); // 主线程顺手跑第一段
+    for (auto &th : helpers)
+        th.join();
+    return !out.empty();
+}
+
 static bool runMatchTemplate(const cv::Mat &norm_source,
                              const cv::Mat &norm_templ,
                              cv::Mat &match_result,
@@ -649,6 +714,8 @@ static bool runMatchTemplate(const cv::Mat &norm_source,
             return false;
         }
     }
+    if (runMatchTemplateBanded(norm_source, norm_templ, match_result, method, norm_mask))
+        return true;
     if (!norm_mask.empty()) {
         cv::matchTemplate(norm_source, norm_templ, match_result, method, norm_mask);
     } else {
@@ -656,7 +723,6 @@ static bool runMatchTemplate(const cv::Mat &norm_source,
     }
     return !match_result.empty();
 }
-
 bool collectPeakCandidates(
     const opcv::ImageHandle &source,
     const opcv::ImageHandle &templ,
@@ -704,7 +770,6 @@ bool collectPeakCandidates(
     if (!mask_mat.empty() && !prepareMaskInput(mask_mat, norm_templ, norm_mask)) {
         return false;
     }
-
     cv::Mat match_result;
     if (!runMatchTemplate(norm_source, norm_templ, match_result, method, norm_mask)) {
         return false;
@@ -848,6 +913,7 @@ bool pyramidFindAllMatches(
 
     std::vector<opcv::MatchResult> candidates;
     bool top_saturated = false;
+    double top_best_any = -1.0; // 粗层全量候选里的最高分（阈值未过时用来判"确定不命中"，免重复计算）
     const bool collected_candidates = use_peak_candidates
         ? collectPeakCandidates(
               source_levels[static_cast<size_t>(top_level)],
@@ -872,9 +938,18 @@ bool pyramidFindAllMatches(
             color_mode,
             max_candidates,
             candidates,
-            &top_saturated);
+            &top_saturated,
+            &top_best_any);
     if (!collected_candidates) {
         if (definitive_miss != nullptr) {
+            // 非峰值路径：候选全量已扫过，直接用最高分判死刑（旧实现会以阈值 0 再跑一遍
+            // 同样的 matchTemplate —— 粗层 683x384 实测多花 19ms）。
+            if (!use_peak_candidates && top_best_any >= 0.0) {
+                const double miss_threshold =
+                    std::max(0.0, std::clamp(threshold, 0.0, 1.0) - kPyramidDefinitiveMissThresholdRelax);
+                *definitive_miss = top_best_any < miss_threshold;
+                return false;
+            }
             std::vector<opcv::MatchResult> best_probe;
             if (collectBestCandidates(
                     source_levels[static_cast<size_t>(top_level)],
@@ -2490,6 +2565,7 @@ int GetTemplateCount() {
 }
 
 // 使用指定模板名在给定区域内执行匹配，并返回一个达到阈值的命中。
+
 bool MatchTemplate(
     const ImageHandle &source,
     const std::wstring &template_name,
@@ -2535,7 +2611,9 @@ bool MatchTemplate(
             return false;
         }
 
-        if (shouldTryPyramid(rectToRegion(roi), snapshot.templ.width, snapshot.templ.height, normalized_strip_mode)) {
+        const bool try_pyramid =
+            shouldTryPyramid(rectToRegion(roi), snapshot.templ.width, snapshot.templ.height, normalized_strip_mode);
+        if (try_pyramid) {
             const cv::Mat source_mat = createMatView(*search_source);
             if (!source_mat.empty()) {
                 opcv::ImageHandle roi_source = createImageFromMat(source_mat(roi).clone());

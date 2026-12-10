@@ -3,6 +3,23 @@
 > 基线：上游 0.4.8.3（6d6b285，2026-07-07）。以下为本仓库自有迭代记录。
 > 位置：`docs/CHANGELOG.md`（已纳入版本库，每次 fix/feat 提交后追加）；`doc2/CHANGELOG.md` 为历史副本（doc2/ 在 .gitignore）。
 
+### 2026-12-10 第七十五批（docs：单 DLL 定版 —— fp16 实测不达标，交付 fp32 静态 ORT 单 DLL）
+
+按用户判定规则（"fp16 与 fp32 精度差距不大就压，有差距就不压；只要单 dll"）做实测，结论是**不压**：
+
+- **精度**：26 张真实图 × 3 次，`identical = 24/26`。真差异 1 处 —— `16.bmp` 第 139 字符 fp32 读 `H`、fp16 读 `1`（低对比度区域误识）；另 `17.bmp` 仅全角/半角括号之差，不计入误识。两版在全部图上 3 次运行均稳定，差异源于模型精度而非抖动。
+- **速度**：同语料 fp32 17,132.1 ms vs fp16 20,897.2 ms，**fp16 慢 22%**（CPU EP 无原生 fp16 内核，需逐算子转换）。
+- **体积**：`make_fp16_models.py` 把模型 30.69 MB → 15.52 MB，但最终 DLL 仍 49,977,344 B，净值 ≈ 0（0.07%）。fp16 是精度/速度/体积三输。
+
+**交付**：`op_c_api_x64.dll` 49,977,344 B，`dumpbin /dependents` 无 `onnxruntime*.dll`（真单 DLL），导出 472 个且旧版 461 个全部保留（`missing_from_new` 为空）。
+
+**ORT 调参对比**（用户追加要求）：临时加 `--gopt` 覆盖图优化级别，测完已完整回退（`grep -c gopt libop/ocr/OnnxOcrEngine.cpp` → 0）。结论是默认参数已最优：`gopt=0/1` 慢 48~57%；`gopt=2` 首测快 1.2% 但复测反慢 9%，属噪声；线程细扫显示 6/8 线程明显劣于 4，不设 intra-op 线程（ORT 默认）最快（13594.5 ms vs threads=4 的 16536.7 ms）。故**保持现有默认策略不动**。
+
+**回归**：807 用例 / 790 PASS / 2 FAILED（`CaptureModeTest.DownCpuAddsDelayAfterEachCapture` 时序抖动、单跑 PASS；`RegistryApiTest.StringAndDwordRoundTrip` 空名默认值项），与单 DLL 改造前完全一致，零新增失败。
+
+报告：`docs/2026-12/单DLL交付决策_fp16对比_20261210.md`；可复现探针 `scripts/probes/ocr_ab_fp16.py`、`tune_ocr.py`、`tune_threads.py`。
+
+
 ### 2026-12-10 第七十二批（feat：dx 插件功能增强规划全量落地 —— 8 组新能力 + dx 注入 + VNC 远程绑定）
 
 依据 `workbench/dx_plugin/功能增强规划.md`（对照大漠 dx 插件补齐），本批把规划里除 `@nodet`（已存在）外的

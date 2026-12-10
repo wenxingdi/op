@@ -1,0 +1,32 @@
+{
+ "default": {
+  "ms": 19854.2,
+  "argv": "",
+  "same": "14/14"
+ },
+ "t4-gopt0": {
+  "ms": 31252.7,
+  "argv": "--threads=4 --gopt=0",
+  "same": "14/14"
+ },
+ "t4-gopt1": {
+  "ms": 29396.9,
+  "argv": "--threads=4 --gopt=1",
+  "same": "14/14"
+ },
+ "t4-gopt2": {
+  "ms": 19620.8,
+  "argv": "--threads=4 --gopt=2",
+  "same": "14/14"
+ },
+ "t8-gopt99": {
+  "ms": 19489.0,
+  "argv": "--threads=8 --gopt=99",
+  "same": "14/14"
+ },
+ "t1-gopt99": {
+  "ms": 32446.0,
+  "argv": "--threads=1 --gopt=99",
+  "same": "14/14"
+ }
+}
