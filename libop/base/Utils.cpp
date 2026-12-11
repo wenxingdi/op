@@ -55,6 +55,34 @@ std::string _ws2string(const std::wstring &ws) {
     return out;
 }
 
+// CP_UTF8 双向转换：网络/文件/JSON/口令统一走这里，禁止各模块自含一份。
+std::wstring _u82wstring(const std::string &s) {
+    if (s.empty())
+        return L"";
+
+    const int length = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (length <= 0)
+        return L"";
+
+    std::wstring out(static_cast<size_t>(length), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), length);
+    return out;
+}
+
+std::string _wstring2u8(const std::wstring &s) {
+    if (s.empty())
+        return "";
+
+    const int length =
+        WideCharToMultiByte(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0, nullptr, nullptr);
+    if (length <= 0)
+        return "";
+
+    std::string out(static_cast<size_t>(length), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), length, nullptr, nullptr);
+    return out;
+}
+
 std::string utf8_to_ansi(std::string strUTF8) {
     if (strUTF8.empty())
         return "";

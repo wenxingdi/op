@@ -3,6 +3,7 @@
 #include "OpResult.h"
 
 #include "../base/WindowsHandle.h"
+#include "../base/Utils.h"
 
 #include <libop.h>
 
@@ -20,29 +21,7 @@
 
 namespace {
 
-// CP_UTF8 双向转换（Utils 只有 utf8_to_ansi（经 CP_ACP），无 wstring 版；
-// MiniImage.h 的 utf8_to_wstring 属图像模块命名空间，文件模块自含一份）。
-std::wstring utf8_to_wstring(const std::string &s) {
-    if (s.empty())
-        return L"";
-    const int n = ::MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0);
-    if (n <= 0)
-        return L"";
-    std::wstring out(n, L'\0');
-    ::MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), out.data(), n);
-    return out;
-}
-
-std::string wstring_to_utf8(const std::wstring &s) {
-    if (s.empty())
-        return "";
-    const int n = ::WideCharToMultiByte(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0, nullptr, nullptr);
-    if (n <= 0)
-        return "";
-    std::string out(n, '\0');
-    ::WideCharToMultiByte(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), out.data(), n, nullptr, nullptr);
-    return out;
-}
+// CP_UTF8 双向转换统一走 base/Utils（_u82wstring/_wstring2u8），本模块不再自含实现。
 
 // 规范化路径中的正斜杠并剔除首尾空白；空输入返回 false。
 bool normalize_path(const wchar_t *path, std::wstring &out) {
@@ -130,7 +109,7 @@ bool read_utf8_file(const std::wstring &path, std::wstring &out) {
     if (raw.size() >= 3 && static_cast<unsigned char>(raw[0]) == 0xEF && static_cast<unsigned char>(raw[1]) == 0xBB &&
         static_cast<unsigned char>(raw[2]) == 0xBF)
         raw.erase(0, 3);
-    out = utf8_to_wstring(raw);
+    out = _u82wstring(raw);
     return true;
 }
 
@@ -147,7 +126,7 @@ bool write_utf8_file(const std::wstring &path, const std::wstring &content) {
                                                           FILE_ATTRIBUTE_NORMAL, nullptr));
         if (!file)
             return false;
-        const std::string utf8 = wstring_to_utf8(content);
+        const std::string utf8 = _wstring2u8(content);
         const char bom[] = {'\xEF', '\xBB', '\xBF'};
         DWORD written = 0;
         ok = ::WriteFile(file.get(), bom, sizeof(bom), &written, nullptr) != FALSE && written == sizeof(bom);

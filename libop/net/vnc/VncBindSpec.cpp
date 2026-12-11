@@ -2,6 +2,7 @@
 
 #define NOMINMAX
 #include <windows.h>
+#include "../../base/Utils.h"
 
 #include <cstdlib>
 #include <vector>
@@ -26,17 +27,6 @@ std::wstring trim(const std::wstring &s) {
     while (e > b && (s[e - 1] == L' ' || s[e - 1] == L'\t'))
         --e;
     return s.substr(b, e - b);
-}
-
-std::string to_u8(const std::wstring &w) {
-    if (w.empty())
-        return std::string();
-    const int n = ::WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), nullptr, 0, nullptr, nullptr);
-    if (n <= 0)
-        return std::string();
-    std::string out(size_t(n), '\0');
-    ::WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), &out[0], n, nullptr, nullptr);
-    return out;
 }
 
 std::vector<std::wstring> split(const std::wstring &s, wchar_t sep) {
@@ -103,7 +93,7 @@ bool ParseVncBindSpec(const std::wstring &sdisplay, VncBindSpec &out, std::strin
             const size_t eq = piece.find(L'=');
             if (eq == std::wstring::npos) {
                 if (err)
-                    *err = "vnc option must be key=value: " + to_u8(piece);
+                    *err = "vnc option must be key=value: " + _wstring2u8(piece);
                 return false;
             }
             const std::wstring key = lower(trim(piece.substr(0, eq)));
@@ -117,10 +107,10 @@ bool ParseVncBindSpec(const std::wstring &sdisplay, VncBindSpec &out, std::strin
                 // 写错值必须报错：静默回落 auto 会让"配了 zrle 却没生效"变成悬案。
                 if (v != L"auto" && v != L"raw" && v != L"hextile" && v != L"zrle") {
                     if (err)
-                        *err = "unsupported vnc encoding: " + to_u8(value) + " (auto|raw|hextile|zrle)";
+                        *err = "unsupported vnc encoding: " + _wstring2u8(value) + " (auto|raw|hextile|zrle)";
                     return false;
                 }
-                spec.encoding = to_u8(v);
+                spec.encoding = _wstring2u8(v);
                 // auto 交给默认顺序（zrle>hextile>copyrect>raw）；其余把选中项排表头。
                 // VNC 编码号：raw=0 / copyrect=1 / hextile=5 / zrle=16。
                 spec.options.preferred_encoding = v == L"raw"      ? 0
@@ -131,7 +121,7 @@ bool ParseVncBindSpec(const std::wstring &sdisplay, VncBindSpec &out, std::strin
                 const long v = ::wcstol(value.c_str(), nullptr, 10);
                 if (v < 200 || v > 120000) {
                     if (err)
-                        *err = "vnc timeout out of range (200..120000): " + to_u8(value);
+                        *err = "vnc timeout out of range (200..120000): " + _wstring2u8(value);
                     return false;
                 }
                 spec.options.io_timeout_ms = int(v);
@@ -139,7 +129,7 @@ bool ParseVncBindSpec(const std::wstring &sdisplay, VncBindSpec &out, std::strin
                 const long v = ::wcstol(value.c_str(), nullptr, 10);
                 if (v < 0 || v > 120) {
                     if (err)
-                        *err = "vnc fps out of range (0..120): " + to_u8(value);
+                        *err = "vnc fps out of range (0..120): " + _wstring2u8(value);
                     return false;
                 }
                 spec.fps = int(v);
@@ -149,13 +139,13 @@ bool ParseVncBindSpec(const std::wstring &sdisplay, VncBindSpec &out, std::strin
                 // 未知键直接报错：拼错的 `vnc.pwd` 被静默忽略，用户只会看到
                 // "密码错误"，排查成本远高于这里直接拒绝。
                 if (err)
-                    *err = "unknown vnc option: " + to_u8(key);
+                    *err = "unknown vnc option: " + _wstring2u8(key);
                 return false;
             }
         }
     }
 
-    spec.options.password = to_u8(spec.password);
+    spec.options.password = _wstring2u8(spec.password);
     out = spec;
     return true;
 }

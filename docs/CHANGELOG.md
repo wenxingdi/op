@@ -3,6 +3,47 @@
 > 基线：上游 0.4.8.3（6d6b285，2026-07-07）。以下为本仓库自有迭代记录。
 > 位置：`docs/CHANGELOG.md`（已纳入版本库，每次 fix/feat 提交后追加）；`doc2/CHANGELOG.md` 为历史副本（doc2/ 在 .gitignore）。
 
+### 2026-12-11 第八十五批（refactor：结构收敛清单 B —— UTF-8 宽窄转换单点收口，顺带修掉 VNC 日志乱码）
+
+**为什么做**：`docs/2026-12/下一轮方向_结构收敛清单_20261211.md` 里的清单 B。字符集转换属于"编码契约"，
+各处自写必然出现 CP_ACP / CP_UTF8 混用、按 `size()` 与按 `-1` 混用这类静默错，必须单点收口。
+完整报告见 `docs/2026-12/结构收敛_清单B字符集转换_20261211.md`。
+
+**一、收口**
+
+- 新增共享实现 `_u82wstring(const std::string&)` / `_wstring2u8(const std::wstring&)`
+  （`libop/base/Utils.h:12-13`、`libop/base/Utils.cpp:59,72`），语义与被删的本地实现**逐字等价**
+  （按 `size()` 而非 `-1`、空串返回空、失败返回空）。
+- 删除 6 个文件里的 **8 份**重复实现并改调共享版：`libop/op/OpFile.cpp`（`utf8_to_wstring`/`wstring_to_utf8`）、
+  `libop/op/OpCrypto.cpp`（同名一对，20 余处调用点）、`libop/network/HttpRequest.cpp`（`wide_to_utf8`/`utf8_to_wide`）、
+  `libop/c_api/op_c_api.cpp:1941`（`wide_to_utf8(const wchar_t*)`，`set_dict_pwd` 调用点）、
+  `libop/capture/backends/VncCapture.cpp`（`to_u8`）、`libop/net/vnc/VncBindSpec.cpp`（`to_u8`，9 处调用点）。
+- **保留** `op::img::utf8_to_wstring`（图像模块带命名空间限定的版本，OCR/YOLO 在用）：
+  可区分、跨分层，收进来反而把 base 层绑进图像模块依赖。
+- 代码量 9 文件 `+75 / −136`，净 **−61 行**；**无行为变化**。
+
+**二、顺带修掉的既有 bug（静默、只在失败路径出现）**
+
+`libop/binding/BindingSession.cpp:290` 原为 `setlog(L"error vnc spec: %s (%s)", …, vnc_err.c_str())` ——
+宽格式 `%s` 期望 `wchar_t*` 却吃 `std::string`，日志实际打 UTF-16 误读的乱码。改 `_u82wstring(vnc_err).c_str()`：
+
+```
+改前： error vnc spec: vnc://127.0.0.1:5900|enc=tight (			<- 乱码
+改后： error vnc spec: vnc://127.0.0.1:5900|enc=tight (unsupported vnc encoding: tight (auto|raw|hextile|zrle))
+```
+
+同类扫描确认全库仅此一处误用（其余 51 处 `setlog(L"…%s…")` 实参均为 `wstring` 或宽字面量，
+`ProcessMemory.cpp:1250` 已正确用 `%hs`）。
+
+**三、验证**
+
+- `_wb_build.py` exit 0，`op_c_api_x64.dll`/`op_x64.dll`/`op_test.exe` 均刷新，无新增警告。
+- 定向 `--gtest_filter="*File*:*Crypto*:*Http*:*Vnc*:*Dict*"`：**153 条 → 152 PASS / 1 SKIP / 0 FAILED**。
+- 全量三次（911 条 / 113 套件）：**第 3 轮 892 PASS / 19 SKIP / 0 FAILED（exit 0）全绿**；前两轮各挂一条
+  互不相同的环境抖动项（`AudioTest.RealSessionReadWriteRoundTrip` /
+  `ImageColorTest.GdiCaptureRefreshesFrameSizeAfterEnlarge`），单跑分别连续 2 次、3 次 PASS —— 满载时序抖动，
+  非回归；本轮未触及 audio/capture。
+
 ### 2026-12-11 第八十四批（perf：第三轮提效 opt2 —— 找色块 SSE2 四窗口扫描 / 积分图重建 / 找图判据不变量外提 / OCR 间隙状态机 / C API 样板收敛）
 
 **为什么做**：承接第八十三批"所有算法路径提效 30~50%"，第二轮后重新剖析热点，发现

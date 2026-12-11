@@ -285,7 +285,9 @@ long BindingSession::BindWindowEx(LONG_PTR display_hwnd, LONG_PTR input_hwnd, co
         // 必须排在名字查表之前：它不是固定模式名，查表必然失败。
         std::string vnc_err;
         if (!op::net::vnc::ParseVncBindSpec(sdisplay, _vnc_spec, &vnc_err)) {
-            setlog(L"error vnc spec: %s (%s)", sdisplay.c_str(), vnc_err.c_str());
+            // vnc_err 是 UTF-8 窄串，宽格式的 %s 要求 wchar_t*，必须先转宽，
+            // 否则日志打出的是按 UTF-16 解释的乱码（既有缺陷，2026-12-11 修）。
+            setlog(L"error vnc spec: %s (%s)", sdisplay.c_str(), _u82wstring(vnc_err).c_str());
             ::SetLastError(BIND_FAIL_VNC_SPEC);
             return 0;
         }

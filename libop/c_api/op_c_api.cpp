@@ -1937,19 +1937,8 @@ template <typename Fn> int tuning_set(op_handle handle, Fn &&fn) {
     return fn() ? 1 : 0;
 }
 
-// 宽字符（UTF-16）→ UTF-8。字典密码按 UTF-8 字节串存储，
-// 避免 WCHAR 在不同编译器/绑定层下的编码歧义（同一密码必须解出同一密钥）。
-std::string wide_to_utf8(const wchar_t *w) {
-    if (!w || !*w)
-        return std::string();
-    const int need = ::WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
-    if (need <= 1)
-        return std::string();
-    std::string out(static_cast<size_t>(need), '\0');
-    ::WideCharToMultiByte(CP_UTF8, 0, w, -1, &out[0], need, nullptr, nullptr);
-    out.resize(static_cast<size_t>(need - 1)); // 去掉末尾的 '\0'
-    return out;
-}
+// 字典密码按 UTF-8 字节串存储，避免 WCHAR 在不同编译器/绑定层下的编码歧义
+// （同一密码必须解出同一密钥）；转换实现统一在 base/Utils 的 _wstring2u8。
 } // namespace
 
 int OP_CALL OpSetMinRowGap(op_handle handle, int value) {
@@ -1981,7 +1970,7 @@ int OP_CALL OpSetColGapNoDict(op_handle handle, int value) {
 }
 
 int OP_CALL OpSetDictPwd(op_handle handle, const wchar_t *password) {
-    return tuning_set(handle, [&]() { return op::ocr::tuning::set_dict_pwd(wide_to_utf8(password)); });
+    return tuning_set(handle, [&]() { return op::ocr::tuning::set_dict_pwd(_wstring2u8(std::wstring(password))); });
 }
 
 int OP_CALL OpSetYoloEngine(op_handle handle, const wchar_t *path_of_engine, const wchar_t *dll_name,

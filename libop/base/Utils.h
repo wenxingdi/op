@@ -6,6 +6,11 @@ std::wstring _s2wstring(const std::string &s);
 std::string _ws2string(const std::wstring &s);
 
 std::string utf8_to_ansi(std::string strUTF8);
+
+// CP_UTF8 双向转换。与上面的 _s2wstring/_ws2string（CP_ACP）刻意区分：
+// 网络、文件、JSON、口令一律按 UTF-8 存储与传输，各模块不得自含一份。
+std::wstring _u82wstring(const std::string &s);
+std::string _wstring2u8(const std::wstring &s);
 // 将路径转化为全局路径
 long Path2GlobalPath(const std::wstring &file, const std::wstring &curr_path, std::wstring &out);
 

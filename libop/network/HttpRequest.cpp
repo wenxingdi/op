@@ -25,29 +25,6 @@ int clamp_timeout(int timeout_ms) {
     return timeout_ms;
 }
 
-std::string wide_to_utf8(const std::wstring &s) {
-    if (s.empty())
-        return "";
-    const int n = ::WideCharToMultiByte(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0, nullptr,
-                                        nullptr);
-    if (n <= 0)
-        return "";
-    std::string out(static_cast<size_t>(n), '\0');
-    ::WideCharToMultiByte(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), &out[0], n, nullptr, nullptr);
-    return out;
-}
-
-std::wstring utf8_to_wide(const std::string &s) {
-    if (s.empty())
-        return L"";
-    const int n = ::MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0);
-    if (n <= 0)
-        return L"";
-    std::wstring out(static_cast<size_t>(n), L'\0');
-    ::MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), &out[0], n);
-    return out;
-}
-
 // headers_json（JSON 对象）→ "K: V\r\n" 追加串；非字符串值跳过；解析失败返回 false。
 bool build_headers(const std::wstring &headers_json, std::wstring &out) {
     out.clear();
@@ -148,7 +125,7 @@ HttpResult do_request(const wchar_t *method, const std::wstring &url, const std:
     std::wstring all_headers = headers;
     std::string body_utf8;
     if (body) {
-        body_utf8 = wide_to_utf8(*body);
+        body_utf8 = _wstring2u8(*body);
         wchar_t len_buf[32] = {};
         _snwprintf_s(len_buf, _countof(len_buf), L"Content-Length: %llu\r\n",
                      static_cast<unsigned long long>(body_utf8.size()));
@@ -218,7 +195,7 @@ HttpResult do_request(const wchar_t *method, const std::wstring &url, const std:
         ::CloseHandle(file);
 
     if (!download_path)
-        result.response = utf8_to_wide(std::string(buffer.begin(), buffer.end()));
+        result.response = _u82wstring(std::string(buffer.begin(), buffer.end()));
 
     result.ok = (status_code >= 200 && status_code < 300) && !io_error;
 

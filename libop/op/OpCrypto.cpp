@@ -4,6 +4,7 @@
 #include "OpCaptureHelpers.h"
 #include "OpResult.h"
 #include "../base/CryptoBox.h"
+#include "../base/Utils.h"
 #include "../json/JsonValue.h"
 
 #include <libop.h>
@@ -24,28 +25,7 @@
 
 namespace {
 
-// CP_UTF8 双向转换（Utils 只有 utf8_to_ansi，文件/加密模块各自自含一份）。
-std::string wstring_to_utf8(const std::wstring &s) {
-    if (s.empty())
-        return "";
-    const int n = ::WideCharToMultiByte(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0, nullptr, nullptr);
-    if (n <= 0)
-        return "";
-    std::string out(static_cast<size_t>(n), '\0');
-    ::WideCharToMultiByte(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), out.data(), n, nullptr, nullptr);
-    return out;
-}
-
-std::wstring utf8_to_wstring(const std::string &s) {
-    if (s.empty())
-        return L"";
-    const int n = ::MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0);
-    if (n <= 0)
-        return L"";
-    std::wstring out(static_cast<size_t>(n), L'\0');
-    ::MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), out.data(), n);
-    return out;
-}
+// 宽窄与 UTF-8 转换统一走 base/Utils 的 _wstring2u8 / _u82wstring，本模块不再自含。
 
 // WinCrypt 哈希句柄 RAII
 struct HashHandle {
@@ -158,7 +138,7 @@ void op::Op::Sha256(const wchar_t *text, std::wstring &ret) {
     if (!text || !text[0])
         return;
     std::vector<BYTE> digest;
-    if (sha256_raw(wstring_to_utf8(text), digest))
+    if (sha256_raw(_wstring2u8(text), digest))
         ret = bytes_to_hex(digest);
 }
 
@@ -166,7 +146,7 @@ void op::Op::HmacSha256(const wchar_t *key, const wchar_t *text, std::wstring &r
     ret.clear();
     if (!key || !key[0])
         return;
-    hmac_sha256_hex(wstring_to_utf8(key), text ? wstring_to_utf8(text) : std::string(), ret);
+    hmac_sha256_hex(_wstring2u8(key), text ? _wstring2u8(text) : std::string(), ret);
 }
 
 void op::Op::GenerateRandomBytes(long length, std::wstring &ret) {
@@ -199,21 +179,21 @@ void op::Op::Md5(const wchar_t *text, std::wstring &ret) {
     ret.clear();
     if (!text || !text[0])
         return;
-    hash_hex(CALG_MD5, 16, wstring_to_utf8(text), ret);
+    hash_hex(CALG_MD5, 16, _wstring2u8(text), ret);
 }
 
 void op::Op::Sha1(const wchar_t *text, std::wstring &ret) {
     ret.clear();
     if (!text || !text[0])
         return;
-    hash_hex(CALG_SHA1, 20, wstring_to_utf8(text), ret);
+    hash_hex(CALG_SHA1, 20, _wstring2u8(text), ret);
 }
 
 void op::Op::Base64Encode(const wchar_t *text, std::wstring &ret) {
     ret.clear();
     if (!text || !text[0])
         return;
-    const std::string utf8 = wstring_to_utf8(text);
+    const std::string utf8 = _wstring2u8(text);
     DWORD len = 0;
     if (!::CryptBinaryToStringW(reinterpret_cast<const BYTE *>(utf8.data()), static_cast<DWORD>(utf8.size()),
                                 CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, nullptr, &len))
@@ -243,7 +223,7 @@ void op::Op::Base64Decode(const wchar_t *base64, std::wstring &ret) {
                                 &skip, &flags))
         return;
     utf8.resize(byte_len);
-    ret = utf8_to_wstring(utf8);
+    ret = _u82wstring(utf8);
 }
 
 // ---- 并发诊断（批 A 2026-11-22）----
@@ -337,7 +317,7 @@ struct RsaContext {
 // PEM -> DER。CRYPT_STRING_BASE64HEADER 同时接受 PUBLIC KEY / PRIVATE KEY / RSA PRIVATE KEY 头。
 bool pem_to_der(const std::wstring &pem, std::vector<BYTE> &der) {
     der.clear();
-    const std::string text = wstring_to_utf8(pem);
+    const std::string text = _wstring2u8(pem);
     if (text.find("-----BEGIN") == std::string::npos)
         return false;
     DWORD len = 0;
@@ -450,12 +430,12 @@ void op::Op::AesEncrypt(const wchar_t *text, const wchar_t *password, std::wstri
     ret.clear();
     if (!text || !text[0] || !password || !password[0])
         return;
-    const std::string plain = wstring_to_utf8(text);
-    const auto blob = op::cryptobox::seal("OPAES01", wstring_to_utf8(password),
+    const std::string plain = _wstring2u8(text);
+    const auto blob = op::cryptobox::seal("OPAES01", _wstring2u8(password),
                                           reinterpret_cast<const BYTE *>(plain.data()), plain.size());
     if (blob.empty())
         return;
-    ret = utf8_to_wstring(op::cryptobox::base64_encode(blob.data(), blob.size()));
+    ret = _u82wstring(op::cryptobox::base64_encode(blob.data(), blob.size()));
 }
 
 void op::Op::AesDecrypt(const wchar_t *base64, const wchar_t *password, std::wstring &ret) {
@@ -463,12 +443,12 @@ void op::Op::AesDecrypt(const wchar_t *base64, const wchar_t *password, std::wst
     if (!base64 || !base64[0] || !password || !password[0])
         return;
     std::vector<BYTE> blob;
-    if (!op::cryptobox::base64_decode(wstring_to_utf8(base64), blob))
+    if (!op::cryptobox::base64_decode(_wstring2u8(base64), blob))
         return;
     std::vector<BYTE> plain;
-    if (!op::cryptobox::unseal(blob.data(), blob.size(), "OPAES01", wstring_to_utf8(password), plain))
+    if (!op::cryptobox::unseal(blob.data(), blob.size(), "OPAES01", _wstring2u8(password), plain))
         return;
-    ret = utf8_to_wstring(std::string(reinterpret_cast<const char *>(plain.data()), plain.size()));
+    ret = _u82wstring(std::string(reinterpret_cast<const char *>(plain.data()), plain.size()));
 }
 
 void op::Op::Pbkdf2Sha256(const wchar_t *password, const wchar_t *salt, long iterations, long length,
@@ -476,8 +456,8 @@ void op::Op::Pbkdf2Sha256(const wchar_t *password, const wchar_t *salt, long ite
     ret.clear();
     if (!password || !salt || iterations <= 0 || iterations > 10000000 || length <= 0 || length > 1024)
         return;
-    const std::string pw = wstring_to_utf8(password);
-    const std::string salt_text = wstring_to_utf8(salt);
+    const std::string pw = _wstring2u8(password);
+    const std::string salt_text = _wstring2u8(salt);
     std::vector<BYTE> out(static_cast<size_t>(length));
     if (!op::cryptobox::pbkdf2_sha256(pw, reinterpret_cast<const BYTE *>(salt_text.data()), salt_text.size(),
                                       static_cast<uint64_t>(iterations), out.data(), out.size()))
@@ -518,7 +498,7 @@ void op::Op::RsaEncrypt(const wchar_t *text, const wchar_t *public_key_pem, std:
     if (!::CryptGetKeyParam(ctx.key, KP_KEYLEN, reinterpret_cast<BYTE *>(&bits), &bits_len, 0) || bits == 0)
         return;
     const size_t mod_len = (bits + 7) / 8;
-    const std::string plain = wstring_to_utf8(text);
+    const std::string plain = _wstring2u8(text);
     if (plain.size() + 11 > mod_len)
         return;
     std::vector<BYTE> buf(mod_len, 0);
@@ -528,7 +508,7 @@ void op::Op::RsaEncrypt(const wchar_t *text, const wchar_t *public_key_pem, std:
         return;
     std::vector<BYTE> cipher(buf.begin(), buf.begin() + len);
     std::reverse(cipher.begin(), cipher.end());
-    ret = utf8_to_wstring(op::cryptobox::base64_encode(cipher.data(), cipher.size()));
+    ret = _u82wstring(op::cryptobox::base64_encode(cipher.data(), cipher.size()));
 }
 
 void op::Op::RsaDecrypt(const wchar_t *base64, const wchar_t *private_key_pem, std::wstring &ret) {
@@ -539,7 +519,7 @@ void op::Op::RsaDecrypt(const wchar_t *base64, const wchar_t *private_key_pem, s
     if (!rsa_load(private_key_pem, /*private_key=*/true, ctx))
         return;
     std::vector<BYTE> cipher;
-    if (!op::cryptobox::base64_decode(wstring_to_utf8(base64), cipher) || cipher.empty())
+    if (!op::cryptobox::base64_decode(_wstring2u8(base64), cipher) || cipher.empty())
         return;
     std::reverse(cipher.begin(), cipher.end()); // 大端 -> CryptoAPI 小端
     DWORD len = static_cast<DWORD>(cipher.size());
@@ -547,5 +527,5 @@ void op::Op::RsaDecrypt(const wchar_t *base64, const wchar_t *private_key_pem, s
         return;
     std::vector<BYTE> plain(cipher.begin(), cipher.begin() + len);
     std::reverse(plain.begin(), plain.end());
-    ret = utf8_to_wstring(std::string(reinterpret_cast<const char *>(plain.data()), plain.size()));
+    ret = _u82wstring(std::string(reinterpret_cast<const char *>(plain.data()), plain.size()));
 }

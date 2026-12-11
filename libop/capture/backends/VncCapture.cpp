@@ -23,17 +23,6 @@ std::byte *shared_pixels_of(op::SharedMemory *shmem) {
     return shmem->data<std::byte>() + sizeof(op::capture::FrameInfo);
 }
 
-std::string to_u8(const std::wstring &w) {
-    if (w.empty())
-        return std::string();
-    const int n = ::WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), nullptr, 0, nullptr, nullptr);
-    if (n <= 0)
-        return std::string();
-    std::string out(size_t(n), '\0');
-    ::WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), &out[0], n, nullptr, nullptr);
-    return out;
-}
-
 } // namespace
 
 namespace op::capture {
@@ -75,7 +64,7 @@ long VncCapture::BindEx(HWND hwnd, long render_type) {
     }
     op::net::vnc::RfbOptions opts = options_;
     if (!password_.empty())
-        opts.password = to_u8(password_); // display 串里的口令优先于选项默认值
+        opts.password = _wstring2u8(password_); // display 串里的口令优先于选项默认值
     std::string err;
     if (!client_->Connect(endpoint_, opts, &err)) {
         setlog("VncCapture::BindEx: connect %ls failed: %s", endpoint_.c_str(), err.c_str());
