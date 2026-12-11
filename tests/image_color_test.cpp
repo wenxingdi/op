@@ -1492,6 +1492,46 @@ TEST(ImageColorTest, FindColorBlockExClearsResultAndRejectsInvalidSize) {
     EXPECT_TRUE(results.empty());
 }
 
+TEST(ImageColorTest, FindColorBlockExMatchesReferenceRowMajorWindows) {
+    op::Op op;
+    long ret = 0;
+    constexpr int width = 9;
+    constexpr int height = 7;
+    constexpr int window_width = 3;
+    constexpr int window_height = 2;
+    constexpr int min_matches = 3;
+    auto pixels = MakePixels(width, height);
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            if ((x * 7 + y * 11) % 5 < 2)
+                PaintPixel(pixels, width, x, y, 0, 0, 0);
+        }
+    }
+    SetMemBmp(op, width, height, pixels, ret);
+    ASSERT_EQ(ret, 1);
+
+    wstring expected;
+    for (int y = 0; y <= height - window_height; ++y) {
+        for (int x = 0; x <= width - window_width; ++x) {
+            int matches = 0;
+            for (int dy = 0; dy < window_height; ++dy) {
+                for (int dx = 0; dx < window_width; ++dx) {
+                    const auto idx = static_cast<size_t>((y + dy) * width + x + dx) * 4;
+                    matches += pixels[idx] == 0 ? 1 : 0;
+                }
+            }
+            if (matches >= min_matches)
+                expected += to_wstring(x) + L"," + to_wstring(y) + L"|";
+        }
+    }
+    ASSERT_FALSE(expected.empty());
+    expected.pop_back();
+
+    wstring actual;
+    op.FindColorBlockEx(0, 0, width, height, L"000000", 1.0, min_matches, window_height, window_width, actual);
+    EXPECT_EQ(actual, expected);
+}
+
 TEST(ImageColorTest, FindColorBlockExCapsResultsAtMaxReturnCount) {
     op::Op op;
     long ret = 0;

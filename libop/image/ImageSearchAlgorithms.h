@@ -153,8 +153,11 @@ class ImageSearchAlgorithms {
     // 透明图匹配
     template <bool nodfcolor>
     long trans_match(long x, long y, Image *timg, color_t dfcolor, const vector<uint> &points, int max_error);
-    // 灰度匹配
-    long real_match(long x, long y, ImageBin *timg, int tnorm, double sim);
+    // 灰度匹配。
+    // reject_slack / maxErr 是循环不变量（只依赖模板的 gray_norm 与 sim），由调用方在模板循环外
+    // 一次算好传入：原先每扫描位置重算 `(double)tnorm*(1.0-sim)` 与 `(int)((1.0-sim)*tnorm)`，
+    // 1600x900 区域每模板约 136 万次、8 模板约 1090 万次。表达式与求值顺序完全不变，逐位等价。
+    long real_match(long x, long y, ImageBin *timg, int tnorm, double sim, double reject_slack, int maxErr);
     // 记录和
     void record_sum(const ImageBin &gray);
     // 单趟同时算出灰度图 _gray 与积分图 _sum。

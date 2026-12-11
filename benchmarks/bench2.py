@@ -20,6 +20,7 @@ import argparse
 import json
 import os
 import statistics
+import struct
 import sys
 import time
 import traceback
@@ -44,6 +45,22 @@ def timeit(fn, iterations: int, warmup: int = 2):
         "p90_ms": round(sorted(samples)[max(0, int(len(samples) * 0.9) - 1)], 4),
         "n": len(samples),
     }
+
+
+def make_bmp32(width: int, height: int, bgra: tuple[int, int, int, int], rect=None) -> bytes:
+    row = bytes(bgra) * width
+    pixels = bytearray(row * height)
+    if rect is not None:
+        x, y, rect_w, rect_h, color = rect
+        if x < 0 or y < 0 or rect_w <= 0 or rect_h <= 0 or x + rect_w > width or y + rect_h > height:
+            raise ValueError("BMP rectangle is out of bounds")
+        span = bytes(color) * rect_w
+        for py in range(y, y + rect_h):
+            start = (py * width + x) * 4
+            pixels[start : start + len(span)] = span
+    file_header = struct.pack("<2sIHHI", b"BM", 54 + len(pixels), 0, 0, 54)
+    dib_header = struct.pack("<IiiHHIIiiII", 40, width, -height, 1, 32, 0, len(pixels), 2835, 2835, 0, 0)
+    return file_header + dib_header + pixels
 
 
 class Bench:
@@ -125,18 +142,57 @@ class Bench:
             "find_color_mem",
             lambda: o.find_color_from_mem(src, 0, 0, W, H, "FF0000-101010", 0.9, 0),
         )
-        self.case(
-            "find_multi_color_mem",
-            lambda: o.find_multi_color_from_mem(src, 0, 0, W, H, "", "", 0.9, 0),
-        )
-        self.case(
-            "get_color_num_mem",
-            lambda: o.get_color_num_from_mem(src, 0, 0, W, H, "FF0000-101010", 0.9),
-        )
-        self.case(
-            "find_color_block_ex_mem",
-            lambda: o.find_color_block_ex_from_mem(src, 0, 0, W, H, "FF0000-101010", 0.9, 30, 20, 20),
-        )
+        if self.want("find_multi_color_mem"):
+            multi_bmp = bytearray(make_bmp32(W, H, (0, 0, 0, 255)))
+            multi_bmp[54 + ((H - 1) * W + W - 2) * 4 : 54 + ((H - 1) * W + W - 2) * 4 + 4] = bytes(
+                (0, 0, 255, 255)
+            )
+            multi_bmp[54 + ((H - 1) * W + W - 1) * 4 : 54 + ((H - 1) * W + W - 1) * 4 + 4] = bytes(
+                (0, 255, 0, 255)
+            )
+            multi = o.load_image_bmp(bytes(multi_bmp))
+            assert multi, "multi-color benchmark BMP load failed"
+            try:
+                self.case(
+                    "find_multi_color_mem",
+                    lambda: o.find_multi_color_from_mem(
+                        multi, 0, 0, W, H, "FF0000", "1|0|00FF00", 1.0, 0
+                    ),
+                    check=lambda result: result == (1, W - 2, H - 1),
+                )
+            finally:
+                o.free_image(multi)
+
+        if self.want("find_color_block_ex_"):
+            nohit = o.load_image_bmp(make_bmp32(W, H, (0, 0, 0, 255)))
+            sparse = o.load_image_bmp(
+                make_bmp32(W, H, (0, 0, 0, 255), (800, 400, 20, 20, (255, 255, 255, 255)))
+            )
+            dense = o.load_image_bmp(make_bmp32(W, H, (255, 255, 255, 255)))
+            assert nohit and sparse and dense, "FindColorBlockEx benchmark BMP load failed"
+            try:
+                self.case(
+                    "find_color_block_ex_full_scan_nohit",
+                    lambda: o.find_color_block_ex_from_mem(nohit, 0, 0, W, H, "FFFFFF", 1.0, 1, 20, 20),
+                    iters=max(3, a.iter // 3),
+                    check=lambda result: result == "",
+                )
+                self.case(
+                    "find_color_block_ex_full_scan_single_hit",
+                    lambda: o.find_color_block_ex_from_mem(sparse, 0, 0, W, H, "FFFFFF", 1.0, 400, 20, 20),
+                    iters=max(3, a.iter // 3),
+                    check=lambda result: result == "800,400",
+                )
+                self.case(
+                    "find_color_block_ex_dense_early_stop",
+                    lambda: o.find_color_block_ex_from_mem(dense, 0, 0, W, H, "FFFFFF", 1.0, 400, 20, 20),
+                    iters=max(3, a.iter // 3),
+                    check=lambda result: len(result.split("|")) == 1800 and result.startswith("0,0|"),
+                )
+            finally:
+                o.free_image(nohit)
+                o.free_image(sparse)
+                o.free_image(dense)
 
         # ---------- 3. 找字 / OCR（点阵字库）----------
         targets = json.dumps(corpus[:8], ensure_ascii=False) if corpus else "[]"

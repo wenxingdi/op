@@ -244,25 +244,20 @@ bool has_internal_ink_gap(const BGR &img) {
         for (int x = 0; x < img.w; x += 2) histogram[bin_of(img.at(y, x)) & 63]++;
     const int bg_bin = int(std::max_element(histogram.begin(), histogram.end()) - histogram.begin());
     const int min_ink = (std::max)(1, img.w / 50); // >2% 行宽视为有墨
-    auto row_ink = [&](int y) {
+    // 单趟状态机（opt2）：逐行算本轮墨量，只在"已有墨→空行 gap>=2→再有墨"时判定内部空行，
+    // 末尾空行因无后续墨不计入；与旧 first/last+二次扫描判据严格等价，且零分配。
+    bool seen_ink = false;
+    int gap = 0;
+    for (int y = 0; y < img.h; ++y) {
         int ink = 0;
         for (int x = 0; x < img.w; ++x)
             if ((bin_of(img.at(y, x)) & 63) != bg_bin) ++ink;
-        return ink;
-    };
-    int first = -1, last = -1;
-    for (int y = 0; y < img.h; ++y)
-        if (row_ink(y) >= min_ink) {
-            if (first < 0) first = y;
-            last = y;
-        }
-    if (first < 0 || last - first < 2) return false;
-    int gap = 0;
-    for (int y = first; y <= last; ++y) {
-        if (row_ink(y) < min_ink) {
-            if (++gap >= 2) return true;
-        } else {
+        if (ink >= min_ink) {
+            if (seen_ink && gap >= 2) return true;
+            seen_ink = true;
             gap = 0;
+        } else if (seen_ink) {
+            ++gap;
         }
     }
     return false;

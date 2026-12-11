@@ -3,6 +3,60 @@
 > 基线：上游 0.4.8.3（6d6b285，2026-07-07）。以下为本仓库自有迭代记录。
 > 位置：`docs/CHANGELOG.md`（已纳入版本库，每次 fix/feat 提交后追加）；`doc2/CHANGELOG.md` 为历史副本（doc2/ 在 .gitignore）。
 
+### 2026-12-11 第八十四批（perf：第三轮提效 opt2 —— 找色块 SSE2 四窗口扫描 / 积分图重建 / 找图判据不变量外提 / OCR 间隙状态机 / C API 样板收敛）
+
+**为什么做**：承接第八十三批"所有算法路径提效 30~50%"，第二轮后重新剖析热点，发现
+`FindColorBlockEx` 的内层每窗口都在重算积分图基址、`FindPic` 判据每次都重算阈值。完整报告见
+`docs/2026-12/opt2_第三轮算法提效报告_20261211.md`。
+
+**一、A/B 结果**（**同进程成对交替**，一进程内同时载入基线与本轮 DLL，逐样本 A/B/A/B、奇偶交换先手、
+报告逐样本比值中位数、每样本校验两侧返回值一致；21 组样本）
+
+| 用例 | 前 (ms) | 后 (ms) | 提升 |
+|---|---:|---:|---:|
+| `find_color_block_ex_full_scan_nohit` | 4.1155 | 2.4248 | **+40.5%** |
+| `find_color_block_ex_full_scan_single_hit` | 4.1082 | 2.4169 | **+38.0%** |
+| `find_color_block_ex_dense_early_stop` | 4.2023 | 3.5253 | +15.1% |
+| `find_pic_single_mem` | 2.2559 | 1.9067 | +9.0% |
+| `find_color_mem` | 0.6053 | 0.6114 | −1.0%（噪声） |
+
+跨进程交替 4 轮独立复核同一结论（`find_pic_multi8_mem` +10.8%、`find_pic_ex_multi8_mem` +4.5%、
+`ocr_onnx_mem` +0.6%、`ocr_dict_mem` −2.6%、`cv_imread_bmp` −1.3%，后三项均在噪声带内）。
+
+> **方法论修正（重要）**：同一天更早的"多轮交替 A/B"曾给出 `FindColorBlockEx` no-hit
+> 6.4904→4.7485ms（+26.8%），那是**负载虚高**造成的假象 —— 本机常驻负载会让同一个 DLL 的整图 OCR 在
+> 400ms 与 3300ms 之间跳（8 倍），两侧被同一漂移因子放大后百分比并不守恒。**今后本仓库性能结论一律以
+> "同进程成对交替 + 逐样本比值中位数"为准**，两侧分别起进程的结果只作复核。
+
+**二、落地手法**
+
+| 改动 | 文件 | 收益来源 |
+|---|---|---|
+| 匿名命名空间 `scan_block_windows`：两行积分图指针外提 + SSE2 一次算 4 个相邻窗口（4×`loadu` / 2×`sub` / `cmpgt`+`movemask`），行尾退回标量 | `libop/image/ImageSearchAlgorithms.cpp` | 找色块全扫两项 |
+| `append_int(std::wstring&, int)` 手写十进制（`INT_MIN` 无符号取反）+ `retstr.reserve(maxn*12)`，输出与 `to_wstring` 逐字相同 | 同上 | dense 用例 +7.6%→+15.1% |
+| `record_sum` 连续行指针 + 行前缀和叠加上一行；`clear_sum_borders` 只清第 0 行/列 | 同上 | 所有走积分图的路径 |
+| `real_match` 的 `reject_slack`/`maxErr` 改为入参，内层不再重算阈值 | 同上 | find_pic |
+| `has_internal_ink_gap` 改无分配单趟状态机（净 −5 行），保留 64 档背景直方图 / `min_ink=max(1,w/50)` / 4-bit 量化 | `libop/ocr/OnnxOcrEngine.cpp` | OCR 行内间隙判定 2.10×（函数级） |
+| `cv::imdecode` 读文件缓冲改 `unique_ptr<unsigned char[]>`（省 5.7MB memset）+ `buf_size > INT_MAX` 护栏 | `libop/opencv/OpCvHandles.cpp` | 内存占用/健壮性 |
+| `call_ret_with_output(op_handle, int*, Func&&)`，17 个同契约包装器收敛（−85/+26 行） | `libop/c_api/op_c_api.cpp` | 代码精简，ABI 不变 |
+
+**三、正确性与 ABI**
+
+- 新增 `ImageColorTest.FindColorBlockExMatchesReferenceRowMajorWindows`（9x7 图、3x2 窗口、`min_matches=3`，
+  逐窗口暴力算期望串比对），锁死 row-major 顺序与 `x,y|` 返回格式。
+- 新增 `scripts/probes/verify_ink_gap.py`：从 `git show HEAD` 抽旧函数、工作树抽新函数独立编译对比，
+  **60125 例 0 不符**，两个方向的阈值变异自查分别被抓（5790 / 12137 例）。函数级微基准 1627.5µs→776.0µs。
+- `dumpbin /exports`：538 个 `Op*` **裸名**导出、`?` 修饰名 0 个，与基线 DLL 导出集合 diff **完全一致**。
+- 全量回归：911 条实跑 **PASSED 894 / FAILED 0 / SKIPPED 17**（环境项），**零 FAILED**，零回归。
+
+**四、否决项**：OCR 首列哈希/桶哈希/浮点重关联（会收紧容错或漂移，早前已否决）；
+按"指针+尺寸"缓存可变图像；OCR 缺省线程数下调（`OP_OCR_THREADS=1..12` 全档位扫描互有交叉，噪声下无法证明）；
+C API 整文件自动重构（第二轮试过编译失败已回滚）。
+
+**五、待办（本轮暴露，非本轮引入）**：OCR 偶发空结果（基线 DLL 12 次 1 次、本轮 12 次 2 次，`valid=true`
+但 `nchar=0`、`boxes=8 lines=2`）建议单独立项；`FindColorBlockEx` dense 与 `FindPic` 要再往上需改写
+积分图构建（行内滑动 + 环形缓冲竖直滑窗）与多模板共享扫描。
+
 ### 2026-12-11 第八十三批（perf：第二轮提效 opt2 —— 颜色匹配 SSE2 / 截图整块直填 / BMP 快解 / OCR 线程数，附修 2 个真实缺陷）
 
 **为什么做**：用户要求"所有算法类功能提效 30~50%"，第二轮（opt2）在 round-1 基础上针对内存图像路径做了

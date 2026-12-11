@@ -232,6 +232,15 @@ void out_int(int *target, long value) {
     out_value(target, value);
 }
 
+template <typename Func>
+int call_ret_with_output(op_handle handle, int *out, Func &&func) {
+    out_int(out, 0);
+    return call_ret(handle, [&](op::Op &op, long *r) {
+        std::forward<Func>(func)(op, r);
+        out_int(out, *r);
+    });
+}
+
 LONG_PTR resolve_memory_hwnd(op_handle handle, intptr_t hwnd) {
     if (hwnd != 0 || !handle)
         return static_cast<LONG_PTR>(hwnd);
@@ -3870,27 +3879,15 @@ const void *OP_CALL OpInputBusIdentity(op_handle handle) {
 extern "C" {
 
 int OP_CALL OpIs64Bit(op_handle handle, int *ret) {
-    out_int(ret, 0);
-    return call_ret(handle, [&](op::Op &op, long *r) {
-        op.Is64Bit(r);
-        out_int(ret, *r);
-    });
+    return call_ret_with_output(handle, ret, [](op::Op &op, long *r) { op.Is64Bit(r); });
 }
 
 int OP_CALL OpGetOsType(op_handle handle, int *ret) {
-    out_int(ret, 0);
-    return call_ret(handle, [&](op::Op &op, long *r) {
-        op.GetOsType(r);
-        out_int(ret, *r);
-    });
+    return call_ret_with_output(handle, ret, [](op::Op &op, long *r) { op.GetOsType(r); });
 }
 
 int OP_CALL OpGetOsBuildNumber(op_handle handle, int *ret) {
-    out_int(ret, 0);
-    return call_ret(handle, [&](op::Op &op, long *r) {
-        op.GetOsBuildNumber(r);
-        out_int(ret, *r);
-    });
+    return call_ret_with_output(handle, ret, [](op::Op &op, long *r) { op.GetOsBuildNumber(r); });
 }
 
 double OP_CALL OpGetCpuUsage(op_handle handle, int *ret) {
@@ -3930,11 +3927,7 @@ int OP_CALL OpGetMemoryUsage(op_handle handle, int *total_mb, int *avail_mb, int
 }
 
 int OP_CALL OpGetCpuType(op_handle handle, int *ret) {
-    out_int(ret, 0);
-    return call_ret(handle, [&](op::Op &op, long *r) {
-        op.GetCpuType(r);
-        out_int(ret, *r);
-    });
+    return call_ret_with_output(handle, ret, [](op::Op &op, long *r) { op.GetCpuType(r); });
 }
 
 const wchar_t *OP_CALL OpGetCpuBrand(op_handle handle) {
@@ -3942,11 +3935,7 @@ const wchar_t *OP_CALL OpGetCpuBrand(op_handle handle) {
 }
 
 int OP_CALL OpGetCpuCount(op_handle handle, int *ret) {
-    out_int(ret, 0);
-    return call_ret(handle, [&](op::Op &op, long *r) {
-        op.GetCpuCount(r);
-        out_int(ret, *r);
-    });
+    return call_ret_with_output(handle, ret, [](op::Op &op, long *r) { op.GetCpuCount(r); });
 }
 
 const wchar_t *OP_CALL OpGetDiskModel(op_handle handle) {
@@ -3970,11 +3959,7 @@ const wchar_t *OP_CALL OpGetLocale(op_handle handle) {
 }
 
 int OP_CALL OpSetLocale(op_handle handle, const wchar_t *locale, int *ret) {
-    out_int(ret, 0);
-    return call_ret(handle, [&](op::Op &op, long *r) {
-        op.SetLocale(locale ? locale : L"", r);
-        out_int(ret, *r);
-    });
+    return call_ret_with_output(handle, ret, [locale](op::Op &op, long *r) { op.SetLocale(locale ? locale : L"", r); });
 }
 
 const wchar_t *OP_CALL OpGetNetTime(op_handle handle) {
@@ -3986,35 +3971,19 @@ const wchar_t *OP_CALL OpGetNetTimeByTimeServer(op_handle handle, const wchar_t 
 }
 
 int OP_CALL OpDisablePowerSave(op_handle handle, int *ret) {
-    out_int(ret, 0);
-    return call_ret(handle, [&](op::Op &op, long *r) {
-        op.DisablePowerSave(r);
-        out_int(ret, *r);
-    });
+    return call_ret_with_output(handle, ret, [](op::Op &op, long *r) { op.DisablePowerSave(r); });
 }
 
 int OP_CALL OpDisableScreenSave(op_handle handle, int *ret) {
-    out_int(ret, 0);
-    return call_ret(handle, [&](op::Op &op, long *r) {
-        op.DisableScreenSave(r);
-        out_int(ret, *r);
-    });
+    return call_ret_with_output(handle, ret, [](op::Op &op, long *r) { op.DisableScreenSave(r); });
 }
 
 int OP_CALL OpDisableCloseDisplayAndSleep(op_handle handle, int *ret) {
-    out_int(ret, 0);
-    return call_ret(handle, [&](op::Op &op, long *r) {
-        op.DisableCloseDisplayAndSleep(r);
-        out_int(ret, *r);
-    });
+    return call_ret_with_output(handle, ret, [](op::Op &op, long *r) { op.DisableCloseDisplayAndSleep(r); });
 }
 
 int OP_CALL OpEnablePowerSave(op_handle handle, int *ret) {
-    out_int(ret, 0);
-    return call_ret(handle, [&](op::Op &op, long *r) {
-        op.EnablePowerSave(r);
-        out_int(ret, *r);
-    });
+    return call_ret_with_output(handle, ret, [](op::Op &op, long *r) { op.EnablePowerSave(r); });
 }
 
 int OP_CALL OpCheckFontSmooth(op_handle handle, int *ret) {
@@ -4026,11 +3995,7 @@ int OP_CALL OpCheckFontSmooth(op_handle handle, int *ret) {
 }
 
 int OP_CALL OpSetFontSmooth(op_handle handle, int enable, int *ret) {
-    out_int(ret, 0);
-    return call_ret(handle, [&](op::Op &op, long *r) {
-        op.SetFontSmooth(enable, r);
-        out_int(ret, *r);
-    });
+    return call_ret_with_output(handle, ret, [enable](op::Op &op, long *r) { op.SetFontSmooth(enable, r); });
 }
 int OP_CALL OpCheckFontSmoothType(op_handle handle, int *ret) {
     out_int(ret, -1);
@@ -4041,51 +4006,27 @@ int OP_CALL OpCheckFontSmoothType(op_handle handle, int *ret) {
 }
 
 int OP_CALL OpIsSurrpotVt(op_handle handle, int *ret) {
-    out_int(ret, 0);
-    return call_ret(handle, [&](op::Op &op, long *r) {
-        op.IsSurrpotVt(r);
-        out_int(ret, *r);
-    });
+    return call_ret_with_output(handle, ret, [](op::Op &op, long *r) { op.IsSurrpotVt(r); });
 }
 
 int OP_CALL OpSetUAC(op_handle handle, int enable, int *ret) {
-    out_int(ret, 0);
-    return call_ret(handle, [&](op::Op &op, long *r) {
-        op.SetUAC(enable, r);
-        out_int(ret, *r);
-    });
+    return call_ret_with_output(handle, ret, [enable](op::Op &op, long *r) { op.SetUAC(enable, r); });
 }
 
 int OP_CALL OpExitOs(op_handle handle, int type, int *ret) {
-    out_int(ret, 0);
-    return call_ret(handle, [&](op::Op &op, long *r) {
-        op.ExitOs(type, r);
-        out_int(ret, *r);
-    });
+    return call_ret_with_output(handle, ret, [type](op::Op &op, long *r) { op.ExitOs(type, r); });
 }
 
 int OP_CALL OpGetDmCount(op_handle handle, int *ret) {
-    out_int(ret, 0);
-    return call_ret(handle, [&](op::Op &op, long *r) {
-        op.GetDmCount(r);
-        out_int(ret, *r);
-    });
+    return call_ret_with_output(handle, ret, [](op::Op &op, long *r) { op.GetDmCount(r); });
 }
 
 int OP_CALL OpSetExitThread(op_handle handle, int enable, int *ret) {
-    out_int(ret, 0);
-    return call_ret(handle, [&](op::Op &op, long *r) {
-        op.SetExitThread(enable, r);
-        out_int(ret, *r);
-    });
+    return call_ret_with_output(handle, ret, [enable](op::Op &op, long *r) { op.SetExitThread(enable, r); });
 }
 
 int OP_CALL OpReleaseRef(op_handle handle, int *ret) {
-    out_int(ret, 0);
-    return call_ret(handle, [&](op::Op &op, long *r) {
-        op.ReleaseRef(r);
-        out_int(ret, *r);
-    });
+    return call_ret_with_output(handle, ret, [](op::Op &op, long *r) { op.ReleaseRef(r); });
 }
 
 /* ============================ 图像句柄池（批次 D 2026-12-10）============================ */

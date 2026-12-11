@@ -4,6 +4,7 @@
 #include "ocr/OcrTuning.h"
 #include <intrin.h>
 #include <emmintrin.h>
+#include <algorithm>
 
 namespace {
 // 位图 OCR 快路径用的 popcount（MSVC 在 x64 上映射到 POPCNT 指令）
@@ -875,6 +876,9 @@ long ImageSearchAlgorithms::FindPicTh(std::vector<PicMatchTemplate *> &pics, col
         if (!matchRect.valid())
             continue;
         const int max_err_ct = static_cast<int>((pic->height * pic->width - use_ts_match) * (1.0 - sim));
+        // real_match 的灰度拒判常数只与模板和 sim 有关，提到扫描循环外（每模板算一次）。
+        const double gray_reject_slack = static_cast<double>(match->gray_norm) * (1.0 - sim);
+        const int gray_max_err = static_cast<int>((1.0 - sim) * match->gray_norm);
         const bool split_by_y = matchRect.width() > matchRect.height();
         const size_t block_count = scan_block_count(matchRect, split_by_y, m_threadPool.getThreadNum());
         matchRect.divideBlock(static_cast<int>(block_count), split_by_y, blocks);
@@ -882,13 +886,14 @@ long ImageSearchAlgorithms::FindPicTh(std::vector<PicMatchTemplate *> &pics, col
         results.reserve(blocks.size());
         for (size_t i = 0; i < blocks.size(); ++i) {
             results.push_back(m_threadPool.enqueue(
-                [this, dfcolor, dir, match, pgimg, matchRect, max_err_ct](rect_t block, Image *pic, int use_ts_match,
-                                                                          double sim) {
+                [this, dfcolor, dir, match, pgimg, matchRect, max_err_ct, gray_reject_slack,
+                 gray_max_err](rect_t block, Image *pic, int use_ts_match, double sim) {
                     point_t found(-1, -1);
                     for_each_scan_point(block, dir, matchRect, [&](int j, int i) {
                         int match_ret =
                             (use_ts_match ? trans_match<false>(j, i, pic, dfcolor, match->transparent_points, max_err_ct)
-                                          : real_match(j, i, pgimg, match->gray_norm, sim));
+                                          : real_match(j, i, pgimg, match->gray_norm, sim, gray_reject_slack,
+                                                       gray_max_err));
                         if (match_ret) {
                             found = point_t(j + _x1 + _dx, i + _y1 + _dy);
                             return true;
@@ -938,6 +943,8 @@ long ImageSearchAlgorithms::FindPicExTh(std::vector<PicMatchTemplate *> &pics, c
         if (!matchRect.valid())
             continue;
         const int max_err_ct = static_cast<int>((pic->height * pic->width - use_ts_match) * (1.0 - sim));
+        const double gray_reject_slack = static_cast<double>(match->gray_norm) * (1.0 - sim);
+        const int gray_max_err = static_cast<int>((1.0 - sim) * match->gray_norm);
         const bool split_by_y = matchRect.width() > matchRect.height();
         const size_t block_count = scan_block_count(matchRect, split_by_y, m_threadPool.getThreadNum());
         matchRect.divideBlock(static_cast<int>(block_count), split_by_y, blocks);
@@ -945,15 +952,16 @@ long ImageSearchAlgorithms::FindPicExTh(std::vector<PicMatchTemplate *> &pics, c
         results.reserve(blocks.size());
         for (size_t i = 0; i < blocks.size(); ++i) {
             results.push_back(m_threadPool.enqueue(
-                [this, dfcolor, match, pgimg, max_err_ct](rect_t block, Image *pic, int use_ts_match,
-                                                          double sim) -> vpoint_t {
+                [this, dfcolor, match, pgimg, max_err_ct, gray_reject_slack, gray_max_err](
+                    rect_t block, Image *pic, int use_ts_match, double sim) -> vpoint_t {
                     vpoint_t vp;
                     for (int i = block.y1; i < block.y2; ++i) {
                         for (int j = block.x1; j < block.x2; ++j) {
                             int match_ret =
                                 (use_ts_match
                                      ? trans_match<false>(j, i, pic, dfcolor, match->transparent_points, max_err_ct)
-                                     : real_match(j, i, pgimg, match->gray_norm, sim));
+                                     : real_match(j, i, pgimg, match->gray_norm, sim, gray_reject_slack,
+                                                  gray_max_err));
                             if (match_ret) {
                                 vp.push_back(point_t(j + _x1 + _dx, i + _y1 + _dy));
                             }
@@ -1000,23 +1008,89 @@ long ImageSearchAlgorithms::FindColorBlock(long count, long height, long width, 
     return 0;
 }
 
+namespace {
+
+// 十进制追加到 wstring：与 std::to_wstring(int) 输出逐字相同（含负号；INT_MIN 经无符号取反
+// 也不会溢出），但省掉 swprintf 的格式解析——一次全命中 1800 条的路径上这是主要开销。
+inline void append_int(std::wstring &out, int v) {
+    unsigned int u = static_cast<unsigned int>(v);
+    if (v < 0) {
+        out.push_back(L'-');
+        u = 0u - u;
+    }
+    wchar_t buf[12];
+    int n = 0;
+    do {
+        buf[n++] = static_cast<wchar_t>(L'0' + static_cast<int>(u % 10u));
+        u /= 10u;
+    } while (u);
+    while (n > 0)
+        out.push_back(buf[--n]);
+}
+
+// 找色块的内层扫描：窗口和 = 右下 + 左上 − 右上 − 左下。
+// 原先是每个窗口调一次 region_sum（4 次 int 读取 + 3 次加减），1600x900 上 20x20 窗口
+// 就有约 139 万个位置，每位置还重算一次行基址。这里把两行指针提到行循环外，并按 SSE2
+// 一次处理 4 个相邻窗口（4 条 16 字节 unaligned load，两条减、一条比较、一条 movemask），
+// 每行尾部不足 4 个窗口退回标量。
+// 逐窗口判定与标量版逐位相同：整数加减、无浮点、无重排，比较仍是 `窗口和 >= count`。
+// sink(j, i) 返回 false 表示停止扫描（命中数上限早停）。
+template <typename Sink>
+void scan_block_windows(const Image &sum, int img_w, int img_h, int bw, int bh, int count, Sink &&sink) {
+    const int *base = reinterpret_cast<const int *>(sum.pdata);
+    const int stride = sum.width;
+    const int jmax = img_w - bw; // 含
+    const __m128i vthr = _mm_set1_epi32(count - 1); // 调用方保证 count >= 1
+    for (int i = 0; i <= img_h - bh; ++i) {
+        const int *lo = base + static_cast<size_t>(i) * stride;
+        const int *hi = base + static_cast<size_t>(i + bh) * stride;
+        int j = 0;
+        for (; j + 3 <= jmax; j += 4) {
+            // 最远读到的列是 j+3+bw <= jmax+bw = img_w，恰是积分图最后一列，不越界。
+            const __m128i r_hi = _mm_loadu_si128(reinterpret_cast<const __m128i *>(hi + j + bw));
+            const __m128i l_hi = _mm_loadu_si128(reinterpret_cast<const __m128i *>(hi + j));
+            const __m128i r_lo = _mm_loadu_si128(reinterpret_cast<const __m128i *>(lo + j + bw));
+            const __m128i l_lo = _mm_loadu_si128(reinterpret_cast<const __m128i *>(lo + j));
+            const __m128i v = _mm_sub_epi32(_mm_sub_epi32(r_hi, l_hi), _mm_sub_epi32(r_lo, l_lo));
+            if (_mm_movemask_epi8(_mm_cmpgt_epi32(v, vthr))) {
+                alignas(16) int vals[4];
+                _mm_store_si128(reinterpret_cast<__m128i *>(vals), v);
+                for (int k = 0; k < 4; ++k) {
+                    if (vals[k] >= count && !sink(j + k, i))
+                        return;
+                }
+            }
+        }
+        for (; j <= jmax; ++j) {
+            if (hi[j + bw] - hi[j] - lo[j + bw] + lo[j] >= count && !sink(j, i))
+                return;
+        }
+    }
+}
+
+} // namespace
+
 long ImageSearchAlgorithms::FindColorBlockEx(long count, long height, long width, std::wstring &retstr) {
     retstr.clear();
     if (_binary.empty() || count <= 0 || height <= 0 || width <= 0 || height > _binary.height || width > _binary.width)
         return 0;
+    // 窗口内命中像素最多 width*height 个，count 超过它不可能有窗口达标（原实现必然全不命中）。
+    // 顺手保证下面按 int 比较不溢出。
+    if (count > static_cast<long>(width) * static_cast<long>(height) || _max_return_obj_ct <= 0)
+        return 0;
 
     record_sum(_binary);
     int cnt = 0;
-    for (int i = 0; i <= _binary.height - height && cnt < _max_return_obj_ct; ++i) {
-        for (int j = 0; j <= _binary.width - width; ++j) {
-            if (region_sum(j, i, j + width, i + height) >= count) {
-                retstr += to_wstring(j + _x1 + _dx) + L"," + to_wstring(i + _y1 + _dy) + L"|";
-                ++cnt;
-                if (cnt >= _max_return_obj_ct)
-                    break; // 先判上限再收集，恰收 1800 条（与 FindColorEx 一致）
-            }
-        }
-    }
+    const int maxn = static_cast<int>(_max_return_obj_ct);
+    retstr.reserve(static_cast<size_t>(maxn) * 12);
+    scan_block_windows(_sum, _binary.width, _binary.height, static_cast<int>(width), static_cast<int>(height),
+                       static_cast<int>(count), [&](int j, int i) {
+                           append_int(retstr, j + _x1 + _dx);
+                           retstr.push_back(L',');
+                           append_int(retstr, i + _y1 + _dy);
+                           retstr.push_back(L'|');
+                           return ++cnt < maxn; // 先判上限再收集，恰收 1800 条（与 FindColorEx 一致）
+                       });
     if (cnt) {
         retstr.pop_back();
     }
@@ -1085,11 +1159,12 @@ long ImageSearchAlgorithms::FindColorBlockExS(long count, long height, long widt
     // cell 尺寸 = 窗口尺寸，相交窗口锚点必落在相邻 2×2 cell 内，避免 O(n²)。
     record_sum(_binary);
     std::vector<std::pair<int, int>> hits;
-    for (int i = 0; i <= _binary.height - height; ++i) {
-        for (int j = 0; j <= _binary.width - width; ++j) {
-            if (region_sum(j, i, j + width, i + height) >= count)
-                hits.emplace_back(j, i);
-        }
+    if (count <= static_cast<long>(width) * static_cast<long>(height)) {
+        scan_block_windows(_sum, _binary.width, _binary.height, static_cast<int>(width), static_cast<int>(height),
+                           static_cast<int>(count), [&](int j, int i) {
+                               hits.emplace_back(j, i);
+                               return true;
+                           });
     }
     if (hits.empty())
         return 0;
@@ -1121,11 +1196,15 @@ long ImageSearchAlgorithms::FindColorBlockExS(long count, long height, long widt
     // 每簇输出左上角，按出现顺序去重（先判上限再收集，恰收 1800 条）
     std::unordered_set<size_t> seen;
     int cnt = 0;
+    retstr.reserve(static_cast<size_t>(_max_return_obj_ct) * 12);
     for (size_t k = 0; k < hits.size() && cnt < _max_return_obj_ct; ++k) {
         const size_t root = uf.find(k);
         if (!seen.insert(root).second)
             continue;
-        retstr += to_wstring(uf.origin_j(root) + _x1 + _dx) + L"," + to_wstring(uf.origin_i(root) + _y1 + _dy) + L"|";
+        append_int(retstr, uf.origin_j(root) + _x1 + _dx);
+        retstr.push_back(L',');
+        append_int(retstr, uf.origin_i(root) + _y1 + _dy);
+        retstr.push_back(L'|');
         ++cnt;
     }
     if (cnt)
@@ -1322,19 +1401,21 @@ long ImageSearchAlgorithms::trans_match(long x, long y, Image *timg, color_t dfc
     return 1;
 }
 
-long ImageSearchAlgorithms::real_match(long x, long y, ImageBin *timg, int tnorm, double sim) {
+long ImageSearchAlgorithms::real_match(long x, long y, ImageBin *timg, int tnorm, double sim, double reject_slack,
+                                       int maxErr) {
     // quick check
-    if ((double)abs(tnorm - region_sum(x, y, x + timg->width, y + timg->height)) > (double)tnorm * (1.0 - sim))
+    if ((double)abs(tnorm - region_sum(x, y, x + timg->width, y + timg->height)) > reject_slack)
         return 0;
     int err = 0;
-    int maxErr = static_cast<int>((1.0 - sim) * tnorm);
     // 逐像素 SAD → SSE2 _mm_sad_epu8（每次算 16 个无符号字节的绝对差之和，结果落在两个 64 位半区）。
     // 灰度匹配里 err 是 |差| 的累加，正好对应 U8 的 SAD 语义，无需饱和/转换，数值逐位等价。
     // 行级早退语义保持不变（仍旧是"这一行累加完再看是否超限"）。
     const int tw = timg->width;
     const int tw16 = tw & ~15;
+    const unsigned char *src_row = _gray.ptr(y) + x;
     for (int i = 0; i < timg->height; i++) {
-        const unsigned char *p1 = _gray.ptr(y + i) + x;
+        const unsigned char *p1 = src_row;
+        src_row += _gray.width;
         const unsigned char *p2 = timg->ptr(i);
         int j = 0;
         __m128i acc = _mm_setzero_si128();
@@ -1377,24 +1458,33 @@ void ImageSearchAlgorithms::build_colbits() {
     }
 }
 
+// 积分图只依赖第 0 行与第 0 列作为零边界：填充循环只写行 1..h、列 1..w，region_sum 的
+// 四角取值也只在 [0,w]x[0,h] 内。因此不必清整图（1600x900 要写 5.7MB），只清这两条边
+// （w+1+h 个 int，约 10KB），被写的格子集合与被读的零值集合都与整图清零完全相同。
+static void clear_sum_borders(Image &sum) {
+    const int w = sum.width; // = gray.width + 1
+    const int h = sum.height; // = gray.height + 1
+    int *row0 = sum.ptr<int>(0);
+    std::fill(row0, row0 + w, 0);
+    for (int y = 1; y < h; ++y)
+        sum.ptr<int>(y)[0] = 0;
+}
+
 void ImageSearchAlgorithms::record_sum(const ImageBin &gray) {
-    // 为了减少边界判断，这里多多加一行一列
+    // 积分图多一行一列作为零边界；每行用前缀和叠加上一行，避免逐像素 at<T> 索引计算。
     _sum.create(gray.width + 1, gray.height + 1);
-    _sum.fill(0);
-    int m = _sum.height;
-    int n = _sum.width;
-    for (int i = 1; i < m; i++) {
-        for (int j = 1; j < n; j++) {
-            int s = 0;
-
-            s += _sum.at<int>(i - 1, j);
-
-            s += _sum.at<int>(i, j - 1);
-
-            s -= _sum.at<int>(i - 1, j - 1);
-            s += (int)gray.at(i - 1, j - 1);
-            _sum.at<int>(i, j) = s;
+    clear_sum_borders(_sum);
+    const int width = gray.width;
+    int *prev = _sum.ptr<int>(0);
+    for (int y = 0; y < gray.height; ++y) {
+        const unsigned char *src = gray.ptr(y);
+        int *cur = _sum.ptr<int>(y + 1);
+        int row_sum = 0;
+        for (int x = 0; x < width; ++x) {
+            row_sum += static_cast<int>(src[x]);
+            cur[x + 1] = prev[x + 1] + row_sum;
         }
+        prev = cur;
     }
 }
 
@@ -1415,7 +1505,7 @@ void ImageSearchAlgorithms::build_gray_and_sum(const Image &src4) {
 
     _gray.create(w, h);
     _sum.create(w + 1, h + 1);
-    _sum.fill(0);
+    clear_sum_borders(_sum);
 
     unsigned char *grow = _gray.pixels.data();
     int *prev = _sum.ptr<int>(0);

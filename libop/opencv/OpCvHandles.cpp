@@ -3,9 +3,11 @@
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 
+#include <climits>
 #include <cstdio>
 #include <cstring>
 #include <cwctype>
+#include <memory>
 #include <vector>
 
 // 设计取舍（详见 OpCvHandles.h 顶部注释）：
@@ -231,13 +233,25 @@ bool imreadToMat(const std::wstring &file_path, int flags, cv::Mat &out) {
         std::fclose(fp);
         return false;
     }
-    std::vector<unsigned char> buffer(static_cast<size_t>(file_size));
-    const size_t got = std::fread(buffer.data(), 1, buffer.size(), fp);
-    const bool read_ok = (std::ferror(fp) == 0 && got == buffer.size());
+    // 关键：不做零初始化。原来用 std::vector<unsigned char> buffer(file_size) 会先 memset
+    // 整个文件大小（1600x900 的 BMP 是 4.32MB），紧接着被 fread 全覆盖，纯属浪费。
+    // 短读时原实现直接 return false（read_ok 含 got == size），未读到的尾部字节从不会被
+    // 解码器看到，所以这里用默认初始化的数组即可，语义逐位不变。
+    std::unique_ptr<unsigned char[]> buffer(new unsigned char[static_cast<size_t>(file_size)]);
+    const size_t got = std::fread(buffer.get(), 1, static_cast<size_t>(file_size), fp);
+    const bool read_ok = (std::ferror(fp) == 0 && got == static_cast<size_t>(file_size));
     std::fclose(fp);
-    if (!read_ok || buffer.empty()) {
+    if (!read_ok) {
         return false;
     }
+    const unsigned char *const buf_ptr = buffer.get();
+    const size_t buf_size = static_cast<size_t>(file_size);
+    // imdecode 走 cv::Mat 头（1 行、列数 = 字节数）；列数是 int，超限时原实现同样会在
+    // imdecode 内部分配失败返回空 → 这里先直接返回 false，对外结果等价。
+    if (buf_size > static_cast<size_t>(INT_MAX)) {
+        return false;
+    }
+    cv::Mat buf_mat(1, static_cast<int>(buf_size), CV_8U, const_cast<unsigned char *>(buf_ptr));
 
     // flags <= 0 视为 IMREAD_UNCHANGED：保留原通道数（灰度图仍是 1 通道、带 alpha 的 PNG 仍是 4 通道）。
     // flags > 0 原样透传给 cv::imdecode（0 不是 imdecode 的合法值，故不能直接透传）。
@@ -246,7 +260,7 @@ bool imreadToMat(const std::wstring &file_path, int flags, cv::Mat &out) {
     // BMP 快速路径：BI_RGB 无压缩的 8/24/32 bpp 直接解析头 + 拷贝像素。
     // 仅在 IMREAD_UNCHANGED 或明确要灰度时启用（避免 flags=1 强制 BGR 的语义差异）。
     if (decode_flags == cv::IMREAD_UNCHANGED || decode_flags == cv::IMREAD_GRAYSCALE) {
-        if (tryDecodeBmpFast(buffer.data(), buffer.size(), out)) {
+        if (tryDecodeBmpFast(buf_ptr, buf_size, out)) {
             // 快速路径成功；若 flags 要求灰度但原图是彩色，需转换
             if (decode_flags == cv::IMREAD_GRAYSCALE && out.channels() > 1) {
                 cv::Mat gray;
@@ -258,7 +272,7 @@ bool imreadToMat(const std::wstring &file_path, int flags, cv::Mat &out) {
     }
 
     // 通用路径：imdecode 处理 PNG/JPEG/非标准 BMP 等
-    cv::Mat decoded = cv::imdecode(buffer, decode_flags);
+    cv::Mat decoded = cv::imdecode(buf_mat, decode_flags);
     if (decoded.empty()) {
         return false;
     }
