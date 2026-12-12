@@ -4,6 +4,7 @@
 #define NOMINMAX
 #include "OnnxOcrEngine.h"
 #include "ocr_models.h"
+#include "XphuDecode.h"
 #include "../base/Utils.h"
 #include "../algorithm/MiniImage.h"
 #include "../onnx/DmlEp.h"
@@ -37,6 +38,9 @@ const double PI = 3.14159265358979323846;
 
 // 从当前 DLL 资源段加载模型 buffer（资源随 op DLL 一起编译进去）
 // 用「函数地址反查模块句柄」：不再硬编码 DLL 名，x64/x86 及任意重命名均正确。
+//
+// 资源可能是压缩过的（"XPHU"+len+XPRESS_HUFF，见 XphuDecode.h）：这里统一过一遍
+// MaybeUnpack —— 未压缩资源原样通过，压缩资源解回原始字节，两者逐字节等价。
 std::vector<uint8_t> LoadRes(int id) {
     HMODULE h = nullptr;
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
@@ -50,7 +54,16 @@ std::vector<uint8_t> LoadRes(int id) {
     if (!hg) return {};
     uint8_t *p = static_cast<uint8_t *>(LockResource(hg));
     DWORD sz = SizeofResource(h, hrs);
-    return {p, p + sz};
+    if (!p || sz == 0) return {};
+
+    std::string why;
+    std::vector<uint8_t> raw(p, p + sz);
+    std::vector<uint8_t> out = op::ocr::xphu::MaybeUnpack(std::move(raw), &why);
+    if (out.empty() && !why.empty()) {
+        // 解压失败绝不当"空模型"静默过去：把原因打出来，上层按模型缺失处理。
+        cout << "OnnxOcrEngine: 模型资源解压失败 (id=" << id << "): " << why << endl;
+    }
+    return out;
 }
 
 BGR crop(const BGR &s, int x0, int y0, int x1, int y1) {

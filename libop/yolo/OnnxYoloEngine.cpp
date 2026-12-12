@@ -72,6 +72,37 @@ BGR letterbox(const BGR &img, int SH, int SW, float &scale, int &pad_x, int &pad
     return canvas;
 }
 
+// 五种任务入口（detect / classify / segment / pose / obb）的公共前置：参数校验、
+// letterbox、CHW+RGB 归一化 blob 打包。此前这段逻辑逐字抄了五份，改一处要同步改五次。
+struct YoloInput {
+    std::vector<float> blob;  // [1,3,SH,SW]，CHW /255，RGB 通道序
+    std::vector<int64_t> shape;
+    float scale = 1.0f;
+    int pad_x = 0, pad_y = 0;
+};
+
+// 返回 0 成功；-1 参数/状态非法；-2 图过大（沿用各入口的历史返回约定）。
+inline int yolo_prepare(byte *data, int w, int h, int bpp, int SH, int SW, YoloInput &in) {
+    if (data == nullptr || w <= 0 || h <= 0 || (bpp != 1 && bpp != 3 && bpp != 4)) return -1;
+    if (size_t(w) * h * bpp > 64ULL * 1024 * 1024) return -2;
+
+    const BGR img = to_bgr(data, w, h, bpp);
+    const BGR lb = letterbox(img, SH, SW, in.scale, in.pad_x, in.pad_y);
+
+    in.blob.assign(size_t(3) * SH * SW, 0.0f);
+    for (int c = 0; c < 3; ++c) {
+        const int src = 2 - c;  // BGR 容器 -> RGB
+        float *plane = &in.blob[size_t(c) * SH * SW];
+        for (int y = 0; y < SH; ++y) {
+            const uint8_t *row = lb.at(y, 0);
+            float *dst = plane + size_t(y) * SW;
+            for (int x = 0; x < SW; ++x) dst[x] = row[x * 3 + src] / 255.0f;
+        }
+    }
+    in.shape = {1, 3, SH, SW};
+    return 0;
+}
+
 bool ort_run(Ort::Session &sess, const std::vector<float> &in, const std::vector<int64_t> &shape,
              std::vector<float> &out, std::vector<int64_t> &oshape) {
     try {
@@ -1351,32 +1382,18 @@ int OnnxYoloEngine::init_from_memory(const std::vector<uint8_t> &model, const ve
 int OnnxYoloEngine::detect(byte *data, int w, int h, int bpp, double conf, double iou, vyolo_rec_t &result) {
     result.clear();
     if (!m_impl->ok) return -1;
-    if (data == nullptr || w <= 0 || h <= 0 || (bpp != 1 && bpp != 3 && bpp != 4)) return -1;
-    if (size_t(w) * h * bpp > 64ULL * 1024 * 1024) return -2;
 
     const float conf_thr = conf > 0.0 ? float(conf) : m_impl->m_conf_def;
     const float iou_thr = iou > 0.0 ? float(iou) : m_impl->m_iou_def;
-    const int SH = m_impl->m_in_h, SW = m_impl->m_in_w;
+    YoloInput in;
+    const int rc = yolo_prepare(data, w, h, bpp, m_impl->m_in_h, m_impl->m_in_w, in);
+    if (rc != 0) return rc;
 
-    BGR img = to_bgr(data, w, h, bpp);
-    float scale = 1.0f;
-    int pad_x = 0, pad_y = 0;
-    BGR lb = letterbox(img, SH, SW, scale, pad_x, pad_y);
-
-    // blob：CHW /255，RGB 通道序（ultralytics 预处理约定）
-    std::vector<float> bin(size_t(3) * SH * SW);
-    for (int c = 0; c < 3; ++c) {
-        int src = 2 - c; // BGR 容器 -> RGB
-        for (int y = 0; y < SH; ++y)
-            for (int x = 0; x < SW; ++x)
-                bin[size_t(c) * SH * SW + size_t(y) * SW + x] = lb.at(y, x)[src] / 255.0f;
-    }
-    std::vector<int64_t> shape = {1, 3, SH, SW};
     std::vector<float> out;
     std::vector<int64_t> oshape;
-    if (!ort_run(*m_impl->sess, bin, shape, out, oshape)) return -3;
+    if (!ort_run(*m_impl->sess, in.blob, in.shape, out, oshape)) return -3;
 
-    return m_impl->decode(out, oshape, scale, pad_x, pad_y, w, h, conf_thr, iou_thr, result);
+    return m_impl->decode(out, oshape, in.scale, in.pad_x, in.pad_y, w, h, conf_thr, iou_thr, result);
 }
 
 // ---- 分类（批 C）----
@@ -1386,25 +1403,14 @@ int OnnxYoloEngine::classify(byte *data, int w, int h, int bpp, int top_k, vyolo
     result.clear();
     if (!m_impl->ok) return -1;
     if (m_impl->m_task != Task::Classify) return -1;
-    if (data == nullptr || w <= 0 || h <= 0 || (bpp != 1 && bpp != 3 && bpp != 4)) return -1;
-    if (size_t(w) * h * bpp > 64ULL * 1024 * 1024) return -2;
 
-    const int SH = m_impl->m_in_h, SW = m_impl->m_in_w;
-    BGR img = to_bgr(data, w, h, bpp);
-    float scale = 1.0f;
-    int pad_x = 0, pad_y = 0;
-    BGR lb = letterbox(img, SH, SW, scale, pad_x, pad_y);
-    std::vector<float> bin(size_t(3) * SH * SW);
-    for (int c = 0; c < 3; ++c) {
-        const int src = 2 - c;
-        for (int y = 0; y < SH; ++y)
-            for (int x = 0; x < SW; ++x)
-                bin[size_t(c) * SH * SW + size_t(y) * SW + x] = lb.at(y, x)[src] / 255.0f;
-    }
-    std::vector<int64_t> shape = {1, 3, SH, SW};
+    YoloInput in;
+    const int rc = yolo_prepare(data, w, h, bpp, m_impl->m_in_h, m_impl->m_in_w, in);
+    if (rc != 0) return rc;
+
     std::vector<float> out;
     std::vector<int64_t> oshape;
-    if (!ort_run(*m_impl->sess, bin, shape, out, oshape)) return -3;
+    if (!ort_run(*m_impl->sess, in.blob, in.shape, out, oshape)) return -3;
     return m_impl->decode_classify(out, oshape, top_k, result);
 }
 
@@ -1415,26 +1421,15 @@ int OnnxYoloEngine::segment(byte *data, int w, int h, int bpp, double conf, doub
     result.clear();
     if (!m_impl->ok) return -1;
     if (m_impl->m_task != Task::Segment) return -1;
-    if (data == nullptr || w <= 0 || h <= 0 || (bpp != 1 && bpp != 3 && bpp != 4)) return -1;
-    if (size_t(w) * h * bpp > 64ULL * 1024 * 1024) return -2;
 
     const float conf_thr = conf > 0.0 ? float(conf) : m_impl->m_conf_def;
     const float iou_thr = iou > 0.0 ? float(iou) : m_impl->m_iou_def;
-    const int SH = m_impl->m_in_h, SW = m_impl->m_in_w;
+    YoloInput in;
+    const int rc = yolo_prepare(data, w, h, bpp, m_impl->m_in_h, m_impl->m_in_w, in);
+    if (rc != 0) return rc;
 
-    BGR img = to_bgr(data, w, h, bpp);
-    float scale = 1.0f;
-    int pad_x = 0, pad_y = 0;
-    BGR lb = letterbox(img, SH, SW, scale, pad_x, pad_y);
-    std::vector<float> bin(size_t(3) * SH * SW);
-    for (int c = 0; c < 3; ++c) {
-        const int src = 2 - c;
-        for (int y = 0; y < SH; ++y)
-            for (int x = 0; x < SW; ++x)
-                bin[size_t(c) * SH * SW + size_t(y) * SW + x] = lb.at(y, x)[src] / 255.0f;
-    }
-    std::vector<int64_t> shape = {1, 3, SH, SW};
-    if (!m_impl->run_two_outputs(bin, shape, result, scale, pad_x, pad_y, w, h, conf_thr, iou_thr))
+    if (!m_impl->run_two_outputs(in.blob, in.shape, result, in.scale, in.pad_x, in.pad_y, w, h,
+                                 conf_thr, iou_thr))
         return -3;
     return static_cast<int>(result.size());
 }
@@ -1444,29 +1439,18 @@ int OnnxYoloEngine::pose(byte *data, int w, int h, int bpp, double conf, double 
     result.clear();
     if (!m_impl->ok) return -1;
     if (m_impl->m_task != Task::Pose) return -1;
-    if (data == nullptr || w <= 0 || h <= 0 || (bpp != 1 && bpp != 3 && bpp != 4)) return -1;
-    if (size_t(w) * h * bpp > 64ULL * 1024 * 1024) return -2;
 
     const float conf_thr = conf > 0.0 ? float(conf) : m_impl->m_conf_def;
     const float iou_thr = iou > 0.0 ? float(iou) : m_impl->m_iou_def;
-    const int SH = m_impl->m_in_h, SW = m_impl->m_in_w;
+    YoloInput in;
+    const int rc = yolo_prepare(data, w, h, bpp, m_impl->m_in_h, m_impl->m_in_w, in);
+    if (rc != 0) return rc;
 
-    BGR img = to_bgr(data, w, h, bpp);
-    float scale = 1.0f;
-    int pad_x = 0, pad_y = 0;
-    BGR lb = letterbox(img, SH, SW, scale, pad_x, pad_y);
-    std::vector<float> bin(size_t(3) * SH * SW);
-    for (int c = 0; c < 3; ++c) {
-        const int src = 2 - c;
-        for (int y = 0; y < SH; ++y)
-            for (int x = 0; x < SW; ++x)
-                bin[size_t(c) * SH * SW + size_t(y) * SW + x] = lb.at(y, x)[src] / 255.0f;
-    }
-    std::vector<int64_t> shape = {1, 3, SH, SW};
     std::vector<float> out;
     std::vector<int64_t> oshape;
-    if (!ort_run(*m_impl->sess, bin, shape, out, oshape)) return -3;
-    return m_impl->decode_pose(out, oshape, scale, pad_x, pad_y, w, h, conf_thr, iou_thr, result);
+    if (!ort_run(*m_impl->sess, in.blob, in.shape, out, oshape)) return -3;
+    return m_impl->decode_pose(out, oshape, in.scale, in.pad_x, in.pad_y, w, h, conf_thr, iou_thr,
+                               result);
 }
 
 // ---- 旋转框（OBB）----
@@ -1474,29 +1458,17 @@ int OnnxYoloEngine::obb(byte *data, int w, int h, int bpp, double conf, double i
     result.clear();
     if (!m_impl->ok) return -1;
     if (m_impl->m_task != Task::Obb) return -1;
-    if (data == nullptr || w <= 0 || h <= 0 || (bpp != 1 && bpp != 3 && bpp != 4)) return -1;
-    if (size_t(w) * h * bpp > 64ULL * 1024 * 1024) return -2;
 
     const float conf_thr = conf > 0.0 ? float(conf) : m_impl->m_conf_def;
     const float iou_thr = iou > 0.0 ? float(iou) : m_impl->m_iou_def;
-    const int SH = m_impl->m_in_h, SW = m_impl->m_in_w;
+    YoloInput in;
+    const int rc = yolo_prepare(data, w, h, bpp, m_impl->m_in_h, m_impl->m_in_w, in);
+    if (rc != 0) return rc;
 
-    BGR img = to_bgr(data, w, h, bpp);
-    float scale = 1.0f;
-    int pad_x = 0, pad_y = 0;
-    BGR lb = letterbox(img, SH, SW, scale, pad_x, pad_y);
-    std::vector<float> bin(size_t(3) * SH * SW);
-    for (int c = 0; c < 3; ++c) {
-        const int src = 2 - c;
-        for (int y = 0; y < SH; ++y)
-            for (int x = 0; x < SW; ++x)
-                bin[size_t(c) * SH * SW + size_t(y) * SW + x] = lb.at(y, x)[src] / 255.0f;
-    }
-    std::vector<int64_t> shape = {1, 3, SH, SW};
     std::vector<float> out;
     std::vector<int64_t> oshape;
-    if (!ort_run(*m_impl->sess, bin, shape, out, oshape)) return -3;
-    return m_impl->decode_obb(out, oshape, scale, pad_x, pad_y, w, h, conf_thr, iou_thr, result);
+    if (!ort_run(*m_impl->sess, in.blob, in.shape, out, oshape)) return -3;
+    return m_impl->decode_obb(out, oshape, in.scale, in.pad_x, in.pad_y, w, h, conf_thr, iou_thr, result);
 }
 
 } // namespace op::yolo

@@ -138,6 +138,32 @@ class ImageSearchAlgorithms {
     //[x1,x2),[y1,y2)
     int region_sum(int x1, int y1, int x2, int y2);
 
+    // 点阵 OCR 精确匹配的列位打包（快路径）：把 _binary 按列打成 32 位字，
+    // 候选比较从"逐像素查位"退化为"逐列整字全等"，比较结果与 full_match 逐位等价。
+    // 只在 h<=32 && w<=64 时启用，其余尺寸仍走 full_match。
+    std::vector<unsigned int> _colbits; // width * _colbits_words 个字
+    int _colbits_words = 0;
+    void build_colbits();
+    // 取 _binary 第 x 列、起点 py 的列位窗口（bit(y) 对应行 py+y）。
+    // 返回 32 位窗口，其中只有低 h(h<=32) 位属于目标区域，调用方必须自行掩码。
+    // 防御：_colbits 没建过（_colbits_words == 0）时直接返回 0，而不是拿 null
+    // data() 做指针算术再解引用。当前唯一调用方（精确 _bin_ocr）一定先
+    // build_colbits()，这条分支到不了；但 extract_col 是类内可复用的小工具，
+    // 不该依赖"调用方记得先建"这种隐含约定。
+    unsigned int extract_col(int x, int py, int h) const {
+        (void)h;
+        if (_colbits_words == 0)
+            return 0;
+        const unsigned int *col =
+            _colbits.data() + static_cast<size_t>(x) * static_cast<size_t>(_colbits_words);
+        const int w0 = py >> 5;
+        const int sh = py & 31;
+        unsigned int v = col[w0] >> sh;
+        if (sh != 0 && w0 + 1 < _colbits_words)
+            v |= col[w0 + 1] << (32 - sh);
+        return v;
+    }
+
     int get_bk_color(inputbin bin);
 
     // 垂直方向投影,投到x轴

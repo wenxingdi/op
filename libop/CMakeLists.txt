@@ -277,6 +277,73 @@ set(OCR_MODEL_REC "${_op_ocr_models_dir}/PP-OCRv6_small_rec.onnx")
 set(OCR_MODEL_KEYS "${_op_ocr_models_dir}/ppocrv6small_dict.txt")
 # CLS 方向分类（PP-LCNet x0.25 textline_ori，0/180 度）
 set(OCR_MODEL_CLS "${_op_ocr_models_dir}/PP-LCNet_x0.25_textline_ori.onnx")
+
+# ---------------------------------------------------------------------------
+# OCR 资源段无损压缩（2026-12-12）：XPHU = "XPHU" + uint32 LE 原始长度 + XPRESS_HUFF 流
+#
+# .rsrc 占 op_c_api_x64.dll 的 60%（32,186,864 B），内容全是未压缩的 ONNX 权重。
+# 权重近似随机，XPRESS-HUFF 实测到 86.4%，即 4.18 MB；解压回的字节与原始文件
+# 逐字节相同，模型精度不受任何影响。
+#
+# 生成是**配置期自动完成**的（每次 configure 都重跑，产出确定、不会变陈旧），
+# 不依赖有人手工先把 ocr_models_packed/ 建出来。
+#
+# ⚠ 默认 OP_OCR_EMBED_PACKED=OFF：嵌入压缩字节要求加载侧能解压。
+#   本棵树（op/master）的 libop/ocr/OnnxOcrEngine.cpp 目前是**裸读资源**，
+#   没有 XPHU 解压分支（onedll 分支才有）。若在这里直接切到 packed 目录，
+#   ORT 会拿到压缩流 → OCR 全空且不报错。故默认保持原始模型路径，
+#   切换必须显式打开且通过下面的解码器存在性检查，不存在就 FATAL_ERROR。
+# ---------------------------------------------------------------------------
+option(OP_OCR_EMBED_PACKED "Embed XPRESS-HUFF packed OCR models as resources (needs XPHU decoder in OnnxOcrEngine)" OFF)
+set(_op_ocr_models_packed_dir "${CMAKE_CURRENT_SOURCE_DIR}/../build/_deps/ocr_models_packed")
+set(_op_make_packed_py "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/build/make_packed_models.py")
+set(_op_ocr_decoder_src "${CMAKE_CURRENT_SOURCE_DIR}/ocr/OnnxOcrEngine.cpp")
+
+if(EXISTS "${_op_make_packed_py}" AND EXISTS "${_op_ocr_models_dir}/PP-OCRv6_small_det.onnx")
+  find_program(OP_PACK_PYTHON NAMES python python3 py)
+  if(OP_PACK_PYTHON)
+    execute_process(
+      COMMAND "${OP_PACK_PYTHON}" "${_op_make_packed_py}"
+              --src "${_op_ocr_models_dir}" --dst "${_op_ocr_models_packed_dir}"
+      RESULT_VARIABLE _op_pack_rc
+      OUTPUT_VARIABLE _op_pack_out
+      ERROR_VARIABLE _op_pack_err)
+    if(NOT _op_pack_rc EQUAL 0)
+      message(FATAL_ERROR "OCR packed 模型生成失败(rc=${_op_pack_rc})：${_op_pack_err}")
+    endif()
+    string(REGEX MATCH "合计 [0-9]+ -> [0-9]+ B" _op_pack_line "${_op_pack_out}")
+    message(STATUS "OCR packed models: ${_op_pack_line} -> ${_op_ocr_models_packed_dir}")
+  else()
+    message(WARNING "未找到 python，跳过 OCR packed 模型生成（不影响未压缩构建）")
+  endif()
+endif()
+
+if(OP_OCR_EMBED_PACKED)
+  if(NOT EXISTS "${_op_ocr_decoder_src}")
+    message(FATAL_ERROR "OP_OCR_EMBED_PACKED=ON 但找不到 ${_op_ocr_decoder_src}")
+  endif()
+  file(READ "${_op_ocr_decoder_src}" _op_ocr_decoder_text)
+  if(NOT _op_ocr_decoder_text MATCHES "XPHU")
+    message(FATAL_ERROR
+      "OP_OCR_EMBED_PACKED=ON 但 ${_op_ocr_decoder_src} 里没有 XPHU 解压分支。\n"
+      "  嵌入压缩字节后 ORT 会拿到 XPRESS-HUFF 流 → OCR 静默返回空。\n"
+      "  请先移植 onedll 的 MaybeDecompress（魔数分流 + RtlDecompressBufferEx），再打开此开关。")
+  endif()
+  foreach(_op_m "${OCR_MODEL_DET}" "${OCR_MODEL_REC}" "${OCR_MODEL_KEYS}" "${OCR_MODEL_CLS}")
+    get_filename_component(_op_m_name "${_op_m}" NAME)
+    if(NOT EXISTS "${_op_ocr_models_packed_dir}/${_op_m_name}")
+      message(FATAL_ERROR "OP_OCR_EMBED_PACKED=ON 但缺少打包产物: ${_op_ocr_models_packed_dir}/${_op_m_name}")
+    endif()
+  endforeach()
+  set(OCR_MODEL_DET "${_op_ocr_models_packed_dir}/PP-OCRv6_small_det.onnx")
+  set(OCR_MODEL_REC "${_op_ocr_models_packed_dir}/PP-OCRv6_small_rec.onnx")
+  set(OCR_MODEL_KEYS "${_op_ocr_models_packed_dir}/ppocrv6small_dict.txt")
+  set(OCR_MODEL_CLS "${_op_ocr_models_packed_dir}/PP-LCNet_x0.25_textline_ori.onnx")
+  message(STATUS "OCR resources: packed (XPHU)，期望体积约为原始的 86.4%")
+else()
+  message(STATUS "OCR resources: 原始模型（未压缩）")
+endif()
+
 configure_file(
   "${CMAKE_CURRENT_SOURCE_DIR}/ocr/ocr_models.rc.in"
   "${CMAKE_CURRENT_BINARY_DIR}/ocr_models.rc"

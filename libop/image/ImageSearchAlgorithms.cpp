@@ -26,6 +26,23 @@ namespace op::image {
 
 namespace {
 
+// 把字库条目（word1_t::data：x 外层、y 内层、LSB 起，与 full_match 的遍历顺序一致）
+// 按列打成 32 位字：out[x] 的 bit(y) 对应 data 里的第 x*h+y 位。
+void pack_word_cols(const op::ocr::word1_t &wd, unsigned int *out) {
+    const int h = static_cast<int>(wd.info.h);
+    const int w = static_cast<int>(wd.info.w);
+    for (int x = 0; x < w; ++x) {
+        unsigned int v = 0;
+        const int base = x * h;
+        for (int y = 0; y < h; ++y) {
+            const int idx = base + y;
+            if ((wd.data[static_cast<size_t>(idx) >> 3] >> (idx & 7)) & 1)
+                v |= 1u << y;
+        }
+        out[x] = v;
+    }
+}
+
 void append_long(std::wstring &out, long value) {
     char digits[32];
     const auto converted = std::to_chars(digits, digits + sizeof(digits), value);
@@ -1126,6 +1143,28 @@ long ImageSearchAlgorithms::real_match(long x, long y, ImageBin *timg, int tnorm
     return 1;
 }
 
+void ImageSearchAlgorithms::build_colbits() {
+    _colbits.clear();
+    _colbits_words = 0;
+    if (_binary.empty() || _binary.width <= 0 || _binary.height <= 0)
+        return;
+    const int w = _binary.width;
+    const int hgt = _binary.height;
+    _colbits_words = (hgt + 31) >> 5;
+    _colbits.assign(static_cast<size_t>(w) * static_cast<size_t>(_colbits_words), 0u);
+    // ImageBin 是紧凑行主序（at(y,x) == pixels[y*width + x]），stride 恒等于 width
+    const unsigned char *row0 = _binary.pixels.data();
+    for (int y = 0; y < hgt; ++y) {
+        const unsigned char *row = row0 + static_cast<size_t>(y) * static_cast<size_t>(w);
+        const int word = y >> 5;
+        const unsigned int bit = 1u << (y & 31);
+        for (int x = 0; x < w; ++x) {
+            if (row[x])
+                _colbits[static_cast<size_t>(x) * static_cast<size_t>(_colbits_words) + word] |= bit;
+        }
+    }
+}
+
 void ImageSearchAlgorithms::record_sum(const ImageBin &gray) {
     // 为了减少边界判断，这里多多加一行一列
     _sum.create(gray.width + 1, gray.height + 1);
@@ -1593,6 +1632,10 @@ void ImageSearchAlgorithms::_bin_ocr(const Dictionary &dict, std::map<point_t, o
         }
     }
     dict_sz.back().first |= static_cast<int>(vword.size());
+    // 列位矩阵 + 每个尺寸组的打包缓存（组内条目按列打成 32 位字，首次用到时构建）
+    build_colbits();
+    std::vector<std::vector<unsigned int>> packed_groups(dict_sz.size());
+    std::vector<unsigned char> packed_ready(dict_sz.size(), 0);
 
     // 遍历行
     for (py = 0; py < _binary.height - h_min + 1; ++py) {
@@ -1635,11 +1678,47 @@ void ImageSearchAlgorithms::_bin_ocr(const Dictionary &dict, std::map<point_t, o
                 while (tright < eidx && vword[tright].info.bit_cnt == cnt_src)
                     ++tright;
                 int matched = 0;
+                // 快路径：本位置、本尺寸组的源列位只算一次，候选比较退化为"逐列整字全等"。
+                // 精确匹配只需要判全等（err==0 ⇔ 所有列位相同 ⇔ full_match 返回 1），
+                // 所以不需要 popcount，也不需要位计数误差容限。
+                // 注意：tleft 的收缩条件是 tleft>0（可能越过本组下界 fidx 落到相邻尺寸组），
+                // 那些条目尺寸不同、不能套本组的打包缓存，必须逐条回落到 full_match。
+                const bool fast = (h <= 32 && w <= 64);
+                unsigned int src_cols[64];
+                if (fast) {
+                    // 只保留 py..py+h-1 这些行对应的位：word 侧高位恒为 0，
+                    // 源侧若不清掉窗口外的高位，逐字全等比较会假失败。
+                    const unsigned int mask = (h >= 32) ? 0xffffffffu : ((1u << h) - 1u);
+                    for (int cx = 0; cx < w; ++cx)
+                        src_cols[cx] = extract_col(px + cx, py, h) & mask;
+                    if (!packed_ready[k]) {
+                        auto &pk = packed_groups[k];
+                        pk.resize(static_cast<size_t>(eidx - fidx) * static_cast<size_t>(w));
+                        for (int wi = fidx; wi < eidx; ++wi)
+                            pack_word_cols(vword[wi],
+                                           &pk[static_cast<size_t>(wi - fidx) * static_cast<size_t>(w)]);
+                        packed_ready[k] = 1;
+                    }
+                }
                 // match
                 tidx = tleft;
                 while (tidx < tright) {
-                    auto &it = vword[tidx++];
-                    matched = full_match(_binary, crc, it.data.data());
+                    const int wi = tidx++;
+                    auto &it = vword[wi];
+                    if (fast && wi >= fidx) { // wi<fidx = 跨组条目，现场回落逐位比较
+                        const unsigned int *wc = packed_groups[k].data() +
+                                                 static_cast<size_t>(wi - fidx) * static_cast<size_t>(w);
+                        int err = 0;
+                        for (int cx = 0; cx < w; ++cx) {
+                            if (src_cols[cx] != wc[cx]) {
+                                err = 1;
+                                break;
+                            }
+                        }
+                        matched = (err == 0) ? 1 : 0;
+                    } else {
+                        matched = full_match(_binary, crc, it.data.data());
+                    }
                     if (matched) {
                         // final check
                         // check right col is empty/background

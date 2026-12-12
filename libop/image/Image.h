@@ -24,6 +24,7 @@
 #pragma pop_macro("MoveFile")
 #pragma pop_macro("DeleteFile")
 #endif
+#include <cstring>
 #include <limits>
 #include <vector>
 
@@ -316,13 +317,10 @@ struct Image {
                 psrc += pitch;
             }
         } else if (pixSize == 4) {
+            const size_t row_bytes = static_cast<size_t>(width) * 4;
             for (int i = 0; i < height; ++i) {
-                for (int j = 0; j < width; ++j) {
-                    *pdst++ = psrc[j * 4 + 0];
-                    *pdst++ = psrc[j * 4 + 1];
-                    *pdst++ = psrc[j * 4 + 2];
-                    *pdst++ = psrc[j * 4 + 3];
-                }
+                std::memcpy(pdst, psrc, row_bytes);
+                pdst += row_bytes;
                 psrc += pitch;
             }
         }
