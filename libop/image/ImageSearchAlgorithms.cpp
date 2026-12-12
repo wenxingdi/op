@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <limits>
@@ -24,6 +25,24 @@ using std::to_wstring;
 namespace op::image {
 
 namespace {
+
+void append_long(std::wstring &out, long value) {
+    char digits[32];
+    const auto converted = std::to_chars(digits, digits + sizeof(digits), value);
+    if (converted.ec != std::errc{}) {
+        out += to_wstring(value);
+        return;
+    }
+    for (const char *digit = digits; digit != converted.ptr; ++digit)
+        out.push_back(static_cast<wchar_t>(*digit));
+}
+
+void append_position(std::wstring &out, long x, long y) {
+    append_long(out, x);
+    out.push_back(L',');
+    append_long(out, y);
+    out.push_back(L'|');
+}
 
 color_t sim_to_color_diff(double sim) {
     if (sim < 0.0 || sim > 1.0)
@@ -774,7 +793,7 @@ long ImageSearchAlgorithms::FindColorBlockEx(long count, long height, long width
     for (int i = 0; i <= _binary.height - height && cnt < _max_return_obj_ct; ++i) {
         for (int j = 0; j <= _binary.width - width; ++j) {
             if (region_sum(j, i, j + width, i + height) >= count) {
-                retstr += to_wstring(j + _x1 + _dx) + L"," + to_wstring(i + _y1 + _dy) + L"|";
+                append_position(retstr, j + _x1 + _dx, i + _y1 + _dy);
                 ++cnt;
                 if (cnt >= _max_return_obj_ct)
                     break; // 先判上限再收集，恰收 1800 条（与 FindColorEx 一致）
@@ -889,7 +908,7 @@ long ImageSearchAlgorithms::FindColorBlockExS(long count, long height, long widt
         const size_t root = uf.find(k);
         if (!seen.insert(root).second)
             continue;
-        retstr += to_wstring(uf.origin_j(root) + _x1 + _dx) + L"," + to_wstring(uf.origin_i(root) + _y1 + _dy) + L"|";
+        append_position(retstr, uf.origin_j(root) + _x1 + _dx, uf.origin_i(root) + _y1 + _dy);
         ++cnt;
     }
     if (cnt)
