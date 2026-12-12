@@ -432,6 +432,26 @@ const opcv::ImageHandle *prepareGraySearchSource(
     return &gray_source;
 }
 
+// gray 模式前导的组合封装：把「搜索源 / ROI / 原点」三件套打包，调用方只需
+// 判断 ok()。此前四个匹配入口各自手写一遍 search_source/search_region/gray_source/
+// origin_x/origin_y 五个局部变量 + if(gray) + nullptr 检查，删一个变量漏一次修正。
+struct GraySearch {
+    const opcv::ImageHandle *source = nullptr;
+    opcv::Region region;
+    opcv::ImageHandle gray_source;
+    int origin_x = 0;
+    int origin_y = 0;
+
+    // color_mode 非 Gray 时直接沿用 source/region；Gray 时裁剪+灰度化。
+    bool init(const opcv::ImageHandle &src, const opcv::Region &reg, opcv::MatchColorMode mode) {
+        source = &src;
+        region = reg;
+        if (mode != opcv::MatchColorMode::Gray) return true;
+        source = prepareGraySearchSource(src, reg, gray_source, region, origin_x, origin_y);
+        return source != nullptr;
+    }
+};
+
 // OpenCV 的 matchTemplate 仅对 TM_SQDIFF / TM_CCORR_NORMED 支持 mask，
 // 其余 method 传入 mask 会触发断言异常，调用前必须判定。
 bool matchMethodSupportsMask(int method) {
@@ -2584,18 +2604,15 @@ bool MatchTemplate(
 
     // gray 模式先裁 ROI 再转灰度：为小区域匹配时避免整图转换+复制的开销。
     // 裁剪后坐标系原点即 ROI 左上角，结果出函数前须加回 origin 偏移。
-    const opcv::ImageHandle *search_source = &source;
-    opcv::Region search_region = region;
-    opcv::ImageHandle gray_source;
-    int origin_x = 0;
-    int origin_y = 0;
-    if (color_mode == MatchColorMode::Gray) {
-        search_source = prepareGraySearchSource(source, region, gray_source, search_region, origin_x, origin_y);
-        if (search_source == nullptr) {
-            result = {};
-            return false;
-        }
+    GraySearch gs;
+    if (!gs.init(source, region, color_mode)) {
+        result = {};
+        return false;
     }
+    const opcv::ImageHandle *search_source = gs.source;
+    const opcv::Region search_region = gs.region;
+    const int origin_x = gs.origin_x;
+    const int origin_y = gs.origin_y;
 
     if (normalized_strip_mode == StripMode::None) {
         TemplateSnapshot snapshot;
@@ -2784,17 +2801,14 @@ bool MatchTemplateRotated(
     }
 
     // gray 模式先裁 ROI 再转灰度，与 MatchTemplate 保持一致；裁剪后原点即 ROI 左上角，出函数前须加回。
-    const opcv::ImageHandle *search_source = &source;
-    opcv::Region search_region = region;
-    opcv::ImageHandle gray_source;
-    int origin_x = 0;
-    int origin_y = 0;
-    if (color_mode == MatchColorMode::Gray) {
-        search_source = prepareGraySearchSource(source, region, gray_source, search_region, origin_x, origin_y);
-        if (search_source == nullptr) {
-            return false;
-        }
+    GraySearch gs;
+    if (!gs.init(source, region, color_mode)) {
+        return false;
     }
+    const opcv::ImageHandle *search_source = gs.source;
+    const opcv::Region search_region = gs.region;
+    const int origin_x = gs.origin_x;
+    const int origin_y = gs.origin_y;
 
     const cv::Rect roi = clampRegion(search_region, *search_source);
     if (roi.width <= 0 || roi.height <= 0) {
@@ -2888,18 +2902,15 @@ bool MatchAnyTemplate(
 
     // gray 模式先裁 ROI 再转灰度，避免整图转换开销；裁剪后坐标系原点为 ROI 左上角，
     // 结果出函数前须加回 origin 偏移。
-    const opcv::ImageHandle *search_source = &source;
-    opcv::Region search_region = region;
-    opcv::ImageHandle gray_source;
-    int origin_x = 0;
-    int origin_y = 0;
-    if (color_mode == MatchColorMode::Gray) {
-        search_source = prepareGraySearchSource(source, region, gray_source, search_region, origin_x, origin_y);
-        if (search_source == nullptr) {
-            result = {};
-            return false;
-        }
+    GraySearch gs;
+    if (!gs.init(source, region, color_mode)) {
+        result = {};
+        return false;
     }
+    const opcv::ImageHandle *search_source = gs.source;
+    const opcv::Region search_region = gs.region;
+    const int origin_x = gs.origin_x;
+    const int origin_y = gs.origin_y;
 
     if (normalized_strip_mode == StripMode::None) {
         const cv::Rect roi = clampRegion(search_region, *search_source);
@@ -2994,18 +3005,15 @@ bool MatchAllTemplates(
     const StripMode normalized_strip_mode = normalizeStripMode(strip_mode);
     // gray 模式先裁 ROI 再转灰度，避免整图转换开销；裁剪后坐标系原点为 ROI 左上角，
     // 结果出函数前须加回 origin 偏移。
-    const opcv::ImageHandle *search_source = &source;
-    opcv::Region search_region = region;
-    opcv::ImageHandle gray_source;
-    int origin_x = 0;
-    int origin_y = 0;
-    if (color_mode == MatchColorMode::Gray) {
-        search_source = prepareGraySearchSource(source, region, gray_source, search_region, origin_x, origin_y);
-        if (search_source == nullptr) {
-            results.clear();
-            return false;
-        }
+    GraySearch gs;
+    if (!gs.init(source, region, color_mode)) {
+        results.clear();
+        return false;
     }
+    const opcv::ImageHandle *search_source = gs.source;
+    const opcv::Region search_region = gs.region;
+    const int origin_x = gs.origin_x;
+    const int origin_y = gs.origin_y;
     if (normalized_strip_mode == StripMode::None) {
         results.clear();
 
