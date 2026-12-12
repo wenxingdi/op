@@ -31,8 +31,90 @@ namespace op::input {
 
 namespace {
 
-thread_local int g_bypass_depth = 0;
-thread_local long g_current_instance = -1;
+// ---- 线程局部状态 ----
+//
+// ## 为什么不用 C++ `thread_local`（2026-12-12 实测踩坑，x86 专用坑）
+//
+// `thread_local` 在 MSVC 下展开成**静态 TLS**（`__declspec(thread)`），每个模块
+// 各自一份 `_tls_index`。本库是 /MT（各自一份静态 CRT），而监听回调是跨模块的
+// `__stdcall` 函数指针（op_c_api_x86.dll 里注册，exe/DLL 里触发），进入回调后
+// `_tls_index` 解析到的是**宿主模块**的槽位，于是：
+//
+//     RecordBypass 构造写 ++g_bypass_depth  → 写进 emit 所在模块的 TLS
+//     in_record_bypass() 读 g_bypass_depth  → 读到另一个槽位
+//
+// x86 实测表现：`OpMoveTo` 触发一次回调后，下一次 `emit`（LeftDown）进来时
+// `in_record_bypass()` 已经是 true，于是**鼠标按下/抬起事件被旁路护栏整体丢光**，
+// 监听只收到第一条 move（录制路径正常，因为录制不经过 bypass 判定后的分支）。
+// x64 因为静态 TLS 布局不同恰好没表现出来。
+//
+// 修法：改用 Win32 `TlsAlloc` 动态槽。槽由内核按线程分配，与本模块的
+// `_tls_index` 无关，跨模块/跨 CRT 都可靠。
+//
+// 但只换 TlsAlloc 还不够（2026-12-12 第二次实测）：`TlsAlloc` 返回的是**进程级**
+// 索引，可每个模块各自调一次就拿到**不同的索引**——exe 从索引 B 读、DLL 往索引 A
+// 写，护栏照样失效。索引本身也必须进程唯一，所以这里把它存在共享槽里
+// （见 tls_index_slot），第二个模块直接复用第一个模块分配的索引。
+class TlsSlot {
+  public:
+    explicit TlsSlot(DWORD shared_index) : index_(shared_index) {}
+    ~TlsSlot() = default;
+    TlsSlot(const TlsSlot &) = delete;
+    TlsSlot &operator=(const TlsSlot &) = delete;
+
+    int get(int fallback = 0) const {
+        if (index_ == TLS_OUT_OF_INDEXES)
+            return fallback;
+        return static_cast<int>(reinterpret_cast<intptr_t>(::TlsGetValue(index_)));
+    }
+    void set(int value) const {
+        if (index_ != TLS_OUT_OF_INDEXES)
+            ::TlsSetValue(index_, reinterpret_cast<void *>(static_cast<intptr_t>(value)));
+    }
+
+  private:
+    DWORD index_;
+};
+
+// TLS 索引必须是**进程唯一**的：本文件在 exe 与各 DLL 里各编一份，若各模块自己
+// 调 TlsAlloc 就会拿到不同索引，护栏的"写"和"读"落到两个槽位，等于没有护栏。
+// 这里把索引登记在进程级命名共享内存里，第一个到达的模块分配，其余复用。
+//
+// slot_id：0 = bypass 深度，1 = 当前实例 id。
+DWORD shared_tls_index(int slot_id) {
+    static DWORD cached[2] = {TLS_OUT_OF_INDEXES, TLS_OUT_OF_INDEXES};
+    static std::once_flag once[2];
+    std::call_once(once[slot_id], [slot_id]() {
+        wchar_t name[128];
+        _snwprintf_s(name, 128, L"Local\\op_input_event_tls_%d_%lu", slot_id, ::GetCurrentProcessId());
+        HANDLE map = ::CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(unsigned long), name);
+        if (!map)
+            return;
+        // 故意不 CloseHandle(map)：句柄随进程结束回收，关掉会让名字对象消失。
+        auto *view = static_cast<unsigned long *>(::MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(unsigned long)));
+        if (!view)
+            return;
+        // 0 是"未分配"的哨兵（TlsAlloc 的返回恒不为 0）。
+        unsigned long expected = 0;
+        const DWORD fresh = ::TlsAlloc();
+        if (fresh == TLS_OUT_OF_INDEXES)
+            return;
+        if (::InterlockedCompareExchange(view, fresh, expected) == 0)
+            cached[slot_id] = fresh; // 本模块是赢家，索引由我们分配
+        else
+            cached[slot_id] = *view; // 复用别的模块分配的索引
+    });
+    return cached[slot_id];
+}
+
+const TlsSlot g_bypass_slot(shared_tls_index(0));
+const TlsSlot g_instance_slot(shared_tls_index(1));
+
+// 初始值：bypass 深度 0，当前实例 -1（-1 表示"还没绑定任何实例"）。
+// TlsAlloc 出来的槽初值恒为 NULL(0)，与 long 的 -1 语义不符，所以读实例 id 时
+// 单独把 0 映射回 -1（见 current_instance_id）。
+int g_bypass_depth = 0; // 仅作为读取失败时的兜底默认值
+constexpr long kNoInstance = -1;
 
 using SteadyClock = std::chrono::steady_clock;
 
@@ -304,35 +386,38 @@ long replay_with_backends(WinMouse *mouse, KeyboardBackend *keyboard, const Inpu
 // ---- 实例上下文 ----
 
 long current_instance_id() {
-    return g_current_instance;
+    const int raw = g_instance_slot.get(0);
+    // TLS 槽初值是 NULL(0)，而"未绑定"的语义是 -1，所以这里把 0 映射回 -1。
+    return raw == 0 ? kNoInstance : static_cast<long>(raw);
 }
 
 void set_current_instance_id(long id) {
-    g_current_instance = id;
+    g_instance_slot.set(static_cast<int>(id == kNoInstance ? 0 : id));
 }
 
-InstanceInputBinder::InstanceInputBinder(long instance_id) : previous_(g_current_instance) {
+InstanceInputBinder::InstanceInputBinder(long instance_id) : previous_(current_instance_id()) {
     if (instance_id >= 0)
-        g_current_instance = instance_id;
+        set_current_instance_id(instance_id);
 }
 
 InstanceInputBinder::~InstanceInputBinder() {
-    g_current_instance = previous_;
+    set_current_instance_id(previous_);
 }
 
 // ---- RecordBypass ----
 
 RecordBypass::RecordBypass() {
-    ++g_bypass_depth;
+    g_bypass_slot.set(g_bypass_slot.get(0) + 1);
 }
 
 RecordBypass::~RecordBypass() {
-    if (g_bypass_depth > 0)
-        --g_bypass_depth;
+    const int depth = g_bypass_slot.get(0);
+    if (depth > 0)
+        g_bypass_slot.set(depth - 1);
 }
 
 bool in_record_bypass() {
-    return g_bypass_depth > 0;
+    return g_bypass_slot.get(0) > 0;
 }
 
 // ---- Impl ----
@@ -364,7 +449,39 @@ struct InputEventBus::Impl {
     // master -> slaves（1:N 扇出，2026-11-25 起一对多；重复建链同一对幂等）。
     // 早期实现是 map<long,long>（1:1），同一 master 建第二个 slave 会把前一个
     // 覆盖掉——多开同步（1 master + N slave 星型）必须一对多。
-    std::map<long, std::vector<long>> link;
+    //
+    // 改成定长 POD 数组（2026-12-12 x86 踩坑）：`emit` 在热路径上要读这份关系，
+    // 而本文件在 exe 与各 DLL 里各编一份（/MT，各自静态 CRT）。实测只要 `emit`
+    // 里出现 `impl_->link`（哪怕只是 find 一个不存在的 key），x86 就会在
+    // op_c_api 的 C 边界外抛访问违例，表现为"OpMoveTo 明明成功却返回 0"。
+    // 定长裸数组没有任何堆/容器操作，`emit` 里只剩线性扫描 + 整数比较，
+    // 跨 CRT 绝对安全。规模上限 16 组链路 × 每组 16 个 slave，远超实际用法
+    // （多开同步是星型 1 master + 少数 slave），超限时建链直接返回失败。
+    static constexpr size_t kMaxLinks = 16;
+    static constexpr size_t kMaxSlaves = 16;
+    struct LinkSlot {
+        long master = -1; // -1 = 空槽
+        long slaves[kMaxSlaves] = {};
+        size_t count = 0;
+    };
+    LinkSlot links[kMaxLinks] = {};
+
+    // 链路表查找：命中返回槽指针，否则 nullptr。调用方持 sync_mutex。
+    LinkSlot *find_link_slot(long master_id) {
+        for (size_t i = 0; i < kMaxLinks; ++i) {
+            if (links[i].master == master_id)
+                return &links[i];
+        }
+        return nullptr;
+    }
+    // 取一个空槽并标记为占用（master 先置 0，调用方随后赋真正的 id）。
+    LinkSlot *free_link_slot() {
+        for (size_t i = 0; i < kMaxLinks; ++i) {
+            if (links[i].master < 0)
+                return &links[i];
+        }
+        return nullptr;
+    }
     std::atomic<long> sync_dropped{0};
     std::unique_ptr<SyncWorker> worker;
 
@@ -429,13 +546,20 @@ InputEventBus &InputEventBus::instance() {
 // 若退化成每模块一份，那条用例会因为 STOP 看不见而失败（本次就是这么抓到的）。
 namespace {
 
-// 共享块布局：一个哨兵 + 指向真实 Impl 的指针。
-// 指针指向**首个模块内**的堆内存，其生命周期跟随该模块 —— 对 op_com.dll / 
-// op_c_api_x64.dll 这两个与进程同寿命的模块足够；
-// 若将来出现会卸载的模块持有它，需要改成"首个模块永不卸载"的显式登记。
+// 共享块布局：哨兵 + 指向真实实例的指针 + 指向实例所属模块的接口表。
+//
+// 为什么要多一层接口表（2026-12-12 x86 踩坑）：
+//   `InputEventBus` 的 Impl 里全是 std::map / std::vector / std::mutex。本文件在
+//   op_test.exe 与两个 DLL 里各编一份（/MT，各自静态 CRT）。把 Impl 指针共享出去、
+//   让别的模块直接用它，等于用 B 的 CRT 去复制/释放 A 的 CRT 分配的堆块 ——
+//   实测触发访问违例（被 op_c_api 的 catch(...) 吞成"移动成功却返回 0"）。
+//   正解是：**接口只在持有 Impl 的那个模块里执行**，其他模块通过这里登记的函数
+//   指针调用过去。这样所有容器操作永远发生在同一个 CRT 里。
 struct SharedBusSlot {
     unsigned long magic;
-    void *impl;
+    void *impl; // 指向首个模块内的 InputEventBus 实例
+    // 由持有实例的模块填好；emit 等热路径通过它跨模块调用，避免跨 CRT 碰容器。
+    void (*emit_fn)(void *bus, long owner_id, const InputEvent *event);
 };
 
 constexpr unsigned long kBusMagic = 0x4F504255u; // 'OPBU'
@@ -481,12 +605,29 @@ InputEventBus &shared_input_event_bus() {
 
     // 首个到达的模块创建实例。用 InterlockedCompareExchange 保证只有一个赢家。
     static InputEventBus owner;
+    // 接口表必须由**创建者**填：只有它的 CRT 能安全操作这份 Impl。
+    static void (*const kEmitThunk)(void *, long, const InputEvent *) = [](void *self, long owner_id,
+                                                                          const InputEvent *event) {
+        static_cast<InputEventBus *>(self)->emit(owner_id, *event);
+    };
     void *expected = nullptr;
     if (::InterlockedCompareExchangePointer(&slot->impl, static_cast<void *>(&owner), expected) == nullptr) {
         slot->magic = kBusMagic;
+        slot->emit_fn = kEmitThunk;
         return owner;
     }
     return *static_cast<InputEventBus *>(slot->impl);
+}
+
+// 跨模块投递事件的唯一入口。热路径：本模块就是持有者时直接调用，否则走共享槽里
+// 登记的函数指针，让执行发生在持有 Impl 的那个模块（见 SharedBusSlot 的说明）。
+void emit_via_shared_bus(long owner_id, const InputEvent &event) {
+    SharedBusSlot *slot = shared_slot();
+    if (slot && slot->impl && slot->emit_fn) {
+        slot->emit_fn(slot->impl, owner_id, &event);
+        return;
+    }
+    InputEventBus::instance().emit(owner_id, event);
 }
 
 void InputEventBus::set_enabled(bool on) {
@@ -700,23 +841,29 @@ std::wstring InputEventBus::sync_status(long master_id, long slave_id) const {
     std::wstring slaves_json = L"[]";
     {
         std::lock_guard<std::mutex> lk(impl_->sync_mutex);
-        const auto it = impl_->link.find(master_id);
-        if (it != impl_->link.end()) {
-            as_master_of = static_cast<long>(it->second.size());
+        const Impl::LinkSlot *slot = impl_->find_link_slot(master_id);
+        if (slot) {
+            as_master_of = static_cast<long>(slot->count);
             slaves_json = L"[";
-            for (size_t i = 0; i < it->second.size(); ++i) {
+            for (size_t i = 0; i < slot->count; ++i) {
                 if (i)
                     slaves_json += L",";
-                slaves_json += std::to_wstring(it->second[i]);
+                slaves_json += std::to_wstring(slot->slaves[i]);
             }
             slaves_json += L"]";
         }
-        for (const auto &kv : impl_->link) {
-            const auto sit = std::find(kv.second.begin(), kv.second.end(), slave_id);
-            if (sit != kv.second.end()) {
-                as_slave_of = kv.first;
-                break;
+        for (size_t i = 0; i < Impl::kMaxLinks; ++i) {
+            const Impl::LinkSlot &ls = impl_->links[i];
+            if (ls.master < 0)
+                continue;
+            for (size_t j = 0; j < ls.count; ++j) {
+                if (ls.slaves[j] == slave_id) {
+                    as_slave_of = ls.master;
+                    break;
+                }
             }
+            if (as_slave_of >= 0)
+                break;
         }
     }
 
@@ -733,30 +880,37 @@ std::wstring InputEventBus::sync_status(long master_id, long slave_id) const {
 long InputEventBus::sync_link(long master_id, long slave_id, long enable, long *ret) {
     if (enable == 0) {
         std::lock_guard<std::mutex> lk(impl_->sync_mutex);
-        const auto it = impl_->link.find(master_id);
-        if (it == impl_->link.end()) {
+        Impl::LinkSlot *slot = impl_->find_link_slot(master_id);
+        if (!slot) {
             if (ret)
                 *ret = 0;
             return 0;
         }
         if (slave_id == 0) {
             // slave=0 是通配：撤掉该 master 的全部链路（1:N 下逐条撤太啰嗦）
-            impl_->link.erase(it);
+            slot->master = -1;
+            slot->count = 0;
             if (ret)
                 *ret = 1;
             return 1;
         }
-        auto &slaves = it->second;
-        const auto sit = std::find(slaves.begin(), slaves.end(), slave_id);
-        if (sit == slaves.end()) {
+        size_t at = slot->count;
+        for (size_t i = 0; i < slot->count; ++i) {
+            if (slot->slaves[i] == slave_id) {
+                at = i;
+                break;
+            }
+        }
+        if (at == slot->count) {
             // 关闭时校验从实例：避免"关错了另一条链路"却返回成功
             if (ret)
                 *ret = 0;
             return 0;
         }
-        slaves.erase(sit);
-        if (slaves.empty())
-            impl_->link.erase(it);
+        for (size_t i = at; i + 1 < slot->count; ++i)
+            slot->slaves[i] = slot->slaves[i + 1];
+        if (--slot->count == 0)
+            slot->master = -1;
         if (ret)
             *ret = 1;
         return 1;
@@ -773,9 +927,37 @@ long InputEventBus::sync_link(long master_id, long slave_id, long enable, long *
     {
         std::lock_guard<std::mutex> lk(impl_->sync_mutex);
         // 1:N 扇出：同一 master 可挂多个 slave；重复建链同一对幂等（不再覆盖）。
-        auto &slaves = impl_->link[master_id];
-        if (std::find(slaves.begin(), slaves.end(), slave_id) == slaves.end())
-            slaves.push_back(slave_id);
+        Impl::LinkSlot *slot = impl_->find_link_slot(master_id);
+        if (!slot) {
+            slot = impl_->free_link_slot();
+            if (!slot) {
+                // 上限到了：宁可明确失败，也不静默丢链路（回头查不出"为什么没同步"）
+                setlog("input sync: link table full (%zu masters), cannot add %ld -> %ld",
+                       static_cast<size_t>(Impl::kMaxLinks), master_id, slave_id);
+                if (ret)
+                    *ret = 0;
+                return 0;
+            }
+            slot->master = master_id;
+            slot->count = 0;
+        }
+        bool exists = false;
+        for (size_t i = 0; i < slot->count; ++i) {
+            if (slot->slaves[i] == slave_id) {
+                exists = true;
+                break;
+            }
+        }
+        if (!exists) {
+            if (slot->count >= Impl::kMaxSlaves) {
+                setlog("input sync: too many slaves for master %ld (max %zu)", master_id,
+                       static_cast<size_t>(Impl::kMaxSlaves));
+                if (ret)
+                    *ret = 0;
+                return 0;
+            }
+            slot->slaves[slot->count++] = slave_id;
+        }
     }
     ensure_worker_running();
     impl_->enabled.store(true, std::memory_order_release);
@@ -790,8 +972,14 @@ long InputEventBus::sync_unlink_all(long *ret) {
     long removed = 0;
     {
         std::lock_guard<std::mutex> lk(impl_->sync_mutex);
-        removed = static_cast<long>(impl_->link.size());
-        impl_->link.clear();
+        removed = 0;
+        for (size_t i = 0; i < Impl::kMaxLinks; ++i) {
+            if (impl_->links[i].master >= 0) {
+                ++removed;
+                impl_->links[i].master = -1;
+                impl_->links[i].count = 0;
+            }
+        }
         worker = impl_->worker.get();
     }
     if (worker) {
@@ -915,6 +1103,10 @@ void InputEventBus::emit(long owner_id, InputEvent event) {
     if (cb && !in_record_bypass()) {
         // 回调里再调输入 API 会重入 emit：旁路护栏把"回调触发的输入"挡在
         // 录制/监听/投递之外，否则一次回调能放大成指数级递归输入。
+        //
+        // 护栏必须用**进程级**深度计数（见 g_bypass_depth 的说明）：本文件在
+        // exe 与各 DLL 里各编一份，thread_local 是两个独立槽位，DLL 里置的深度
+        // exe 读不到 —— 实测表现为回调里的输入没有被挡住，一路重入到上限。
         RecordBypass guard;
         try {
             cb(&event, user);
@@ -928,15 +1120,24 @@ void InputEventBus::emit(long owner_id, InputEvent event) {
     if (in_record_bypass())
         return;
 
+    // 注意（2026-12-12 x86 实测）：**不要**给这一段套 try/catch。emit 是热路径，
+    // 本文件在 exe 与两个 DLL 里各编一份（/MT，各自静态 CRT）。一旦引入 try 块，
+    // MSVC /EHa 会把局部对象登记到异常展开表，展开表本身跨模块不兼容，反而
+    // 让"监听只收到 1 条事件""回放 recorded=0"这类不相关用例连锁失败。
+    // 这里的正确边界在调用方：op_c_api 的 call_int 已经把异常挡在 C 边界外。
     std::vector<long> slaves;
     SyncWorker *worker = nullptr;
     {
         std::lock_guard<std::mutex> lk(impl_->sync_mutex);
-        const auto it = impl_->link.find(owner);
-        if (it != impl_->link.end()) {
-            slaves = it->second;
-            worker = impl_->worker.get();
+        for (size_t i = 0; i < Impl::kMaxLinks; ++i) {
+            const Impl::LinkSlot &ls = impl_->links[i];
+            if (ls.master != owner)
+                continue;
+            for (size_t j = 0; j < ls.count; ++j)
+                slaves.push_back(ls.slaves[j]);
+            break;
         }
+        worker = impl_->worker.get();
     }
     if (slaves.empty() || !worker)
         return;
@@ -955,7 +1156,7 @@ void InputEventBus::emit(long owner_id, InputEvent event) {
 }
 
 void emit_input_event(long owner_id, InputEvent event) {
-    InputEventBus::instance().emit(owner_id, std::move(event));
+    emit_via_shared_bus(owner_id, event);
 }
 
 } // namespace op::input

@@ -121,6 +121,13 @@ if(enable_wgc)
   list(APPEND OP_CAPTURE_SOURCES "capture/backends/WgcCapture.cpp")
 endif()
 
+# 时间轴模块（x64 才编）：事件定义 + 总线。关闭时连 InputEvent.h 的类型都不进构建。
+if(OP_BUILD_INPUT_TIMELINE)
+  list(APPEND OP_INPUT_SOURCES
+    "input/InputEvent.cpp"
+    "input/InputEventBus.cpp")
+endif()
+
 set(OP_INPUT_SOURCES
   "input/mouse/WinMouse.cpp"
   # 模拟方式/指针精确的进程级状态（批 B 2026-12-10）。WinMouse.cpp 被 tests 目标直接编入，
@@ -136,8 +143,7 @@ set(OP_INPUT_SOURCES
   "input/mouse/VncMouse.cpp"
   # 时间轴层（批 E 2026-11-22）：进程级输入事件总线 + JSONL 编解码。
   # 总线必须编进 libop：录制钩子挂在各输入后端里，后端就在这个库里。
-  "input/InputEvent.cpp"
-  "input/InputEventBus.cpp"
+  # x86 下整个时间轴模块关闭（OP_BUILD_INPUT_TIMELINE=OFF），连事件类型定义一起不编。
 )
 
 set(OP_HOOK_SOURCES
@@ -371,8 +377,6 @@ set(OP_CLASS_SOURCES
   "op/OpYolo.cpp"
   "op/OpYoloTask.cpp"
   "op/OpAsm.cpp"
-  # 时间轴层（批 E 2026-11-22）：录制/回放/监听/主从同步的 op 门面
-  "op/OpInputTimeline.cpp"
   # 音频音量（2026-11-21）
   "op/OpAudio.cpp"
   # 内存直操作二期（2026-11-21）
@@ -381,6 +385,11 @@ set(OP_CLASS_SOURCES
   "op/OpJson.cpp"
   "op/OpHttp.cpp"
 )
+
+# 时间轴层（批 E 2026-11-22）：录制/回放/监听/主从同步的 op 门面。x64 才编。
+if(OP_BUILD_INPUT_TIMELINE)
+  list(APPEND OP_CLASS_SOURCES "op/OpInputTimeline.cpp")
+endif()
 
 set(OP_OPENCV_SOURCES "")
 if(OP_HAS_OPENCV AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/opencv/TemplateMatcher.cpp")
@@ -486,6 +495,14 @@ set(OP_COMMON_DEFINITIONS
 )
 if(DEFINED OP_ARCH_DEFINITION AND NOT OP_ARCH_DEFINITION STREQUAL "")
   list(APPEND OP_COMMON_DEFINITIONS "${OP_ARCH_DEFINITION}")
+endif()
+
+# 时间轴模块开关要传到每个编译单元：输入后端无条件调 emit_input_event，
+# 关闭时靠 InputEventBus.h 里的内联空实现把它吃掉（见该文件顶部说明）。
+if(OP_BUILD_INPUT_TIMELINE)
+  list(APPEND OP_COMMON_DEFINITIONS OP_BUILD_INPUT_TIMELINE=1)
+else()
+  list(APPEND OP_COMMON_DEFINITIONS OP_BUILD_INPUT_TIMELINE=0)
 endif()
 
 set(OP_PRIVATE_INCLUDE_DIRS

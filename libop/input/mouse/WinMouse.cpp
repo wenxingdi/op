@@ -1,5 +1,7 @@
 // #include "stdafx.h"
 #include "WinMouse.h"
+
+#include <cstdio>
 #include "CursorShape.h"
 #include "../InputMessageUtils.h"
 #include "../InputEventBus.h"

@@ -446,6 +446,8 @@ TEST_F(TimelineFixture, MonitorCallbackReentrancyIsGuarded) {
     sink.reenter_rearm = true;  // 每次回调都重新装弹（关键：制造持续重入）
     sink.reenter_budget = 200;  // 递归上限（护栏失效时会打到这个值）
 
+    const int inner_ret = OpMoveTo(handle, 1, 1);
+    EXPECT_EQ(1, inner_ret);
     ret = OpMoveTo(handle, 11, 22);
     ASSERT_EQ(1, ret);
 

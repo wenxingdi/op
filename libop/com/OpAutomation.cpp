@@ -31,6 +31,64 @@ HRESULT CopyOutBstr(BSTR *target, const std::wstring &value) {
     return out.CopyTo(target);
 }
 
+// SAFEARRAY(BYTE) 入参的统一读取（2026-12-12 结构收敛）。
+//
+// COM 侧"把易语言字节数组当参数"的入口（SetMemDict / SetAStarMapData）此前各写了
+// 一遍「检查维数 → 检查元素类型 → 取上下界 → AccessData → 用完 UnaccessData」，
+// 20 行逐字重复。其中 UnaccessData 一旦漏掉就是锁泄漏——重复的样板本身也是缺陷来源。
+//
+// 语义保持完全不变：任何一项校验不过都视为「空入参」返回 Ok=false 且 hr 为 S_OK，
+// 调用方按既有的 `if (!ok) return S_OK;` 提前返回；只有 AccessData 真失败才向外抛 HRESULT。
+class SafeByteArray {
+  public:
+    explicit SafeByteArray(SAFEARRAY *data) {
+        if (!data)
+            return;
+        if (SafeArrayGetDim(data) != 1)
+            return;
+
+        VARTYPE vt = VT_EMPTY;
+        if (FAILED(SafeArrayGetVartype(data, &vt)) || vt != VT_UI1)
+            return;
+
+        LONG lower = 0;
+        LONG upper = -1;
+        if (FAILED(SafeArrayGetLBound(data, 1, &lower)) || FAILED(SafeArrayGetUBound(data, 1, &upper)) ||
+            upper < lower)
+            return;
+
+        void *bytes = nullptr;
+        const HRESULT hr = SafeArrayAccessData(data, &bytes);
+        if (FAILED(hr)) {
+            hr_ = hr;
+            return;
+        }
+        array_ = data;
+        bytes_ = bytes;
+        count_ = upper - lower + 1;
+    }
+
+    ~SafeByteArray() {
+        if (array_)
+            SafeArrayUnaccessData(array_);
+    }
+
+    SafeByteArray(const SafeByteArray &) = delete;
+    SafeByteArray &operator=(const SafeByteArray &) = delete;
+
+    // 数据可用。false 时 hr() 为 S_OK 表示「当空入参处理」，否则是 AccessData 的失败码。
+    bool ok() const { return bytes_ != nullptr; }
+    HRESULT hr() const { return hr_; }
+    void *bytes() const { return bytes_; }
+    LONG count() const { return count_; }
+
+  private:
+    SAFEARRAY *array_ = nullptr;
+    void *bytes_ = nullptr;
+    LONG count_ = 0;
+    HRESULT hr_ = S_OK;
+};
+
 } // namespace
 
 OpAutomation::OpAutomation() {
@@ -156,26 +214,11 @@ STDMETHODIMP OpAutomation::SetAStarMapData(LONG width, LONG height, SAFEARRAY *d
     if (!data)
         return S_OK;
 
-    if (SafeArrayGetDim(data) != 1)
-        return S_OK;
+    SafeByteArray bytes(data);
+    if (!bytes.ok())
+        return bytes.hr();
 
-    VARTYPE vt = VT_EMPTY;
-    if (FAILED(SafeArrayGetVartype(data, &vt)) || vt != VT_UI1)
-        return S_OK;
-
-    LONG lower = 0;
-    LONG upper = -1;
-    if (FAILED(SafeArrayGetLBound(data, 1, &lower)) || FAILED(SafeArrayGetUBound(data, 1, &upper)) || upper < lower)
-        return S_OK;
-
-    void *bytes = nullptr;
-    const HRESULT hr = SafeArrayAccessData(data, &bytes);
-    if (FAILED(hr))
-        return hr;
-
-    const LONG byte_count = upper - lower + 1;
-    obj.SetAStarMapData(width, height, bytes, byte_count, scale, offset_x, offset_y, ret);
-    SafeArrayUnaccessData(data);
+    obj.SetAStarMapData(width, height, bytes.bytes(), bytes.count(), scale, offset_x, offset_y, ret);
 
     return S_OK;
 }
@@ -1241,26 +1284,11 @@ STDMETHODIMP OpAutomation::SetMemDict(LONG idx, SAFEARRAY *data, LONG *ret) {
     if (!data)
         return S_OK;
 
-    if (SafeArrayGetDim(data) != 1)
-        return S_OK;
+    SafeByteArray bytes(data);
+    if (!bytes.ok())
+        return bytes.hr();
 
-    VARTYPE vt = VT_EMPTY;
-    if (FAILED(SafeArrayGetVartype(data, &vt)) || vt != VT_UI1)
-        return S_OK;
-
-    LONG lower = 0;
-    LONG upper = -1;
-    if (FAILED(SafeArrayGetLBound(data, 1, &lower)) || FAILED(SafeArrayGetUBound(data, 1, &upper)) || upper < lower)
-        return S_OK;
-
-    void *bytes = nullptr;
-    const HRESULT hr = SafeArrayAccessData(data, &bytes);
-    if (FAILED(hr))
-        return hr;
-
-    const LONG byte_count = upper - lower + 1;
-    obj.SetMemDict(idx, bytes, byte_count, ret);
-    SafeArrayUnaccessData(data);
+    obj.SetMemDict(idx, bytes.bytes(), bytes.count(), ret);
 
     return S_OK;
 }
@@ -2855,6 +2883,7 @@ STDMETHODIMP OpAutomation::YoloDetectFromMemEx2(BSTR image_handle, LONG x1, LONG
 // 代价：VBScript/PowerShell 这类无法构造函数指针的宿主用不了监听功能，
 // 但它们仍可用录制/回放（那两条不需要回调）。
 
+#if OP_BUILD_INPUT_TIMELINE
 STDMETHODIMP OpAutomation::InputSyncEnable(LONG enable, LONG *ret) {
     if (!ret)
         return E_POINTER;
@@ -2916,6 +2945,61 @@ STDMETHODIMP OpAutomation::InputSyncStatus(BSTR *retjson) {
     obj.InputSyncStatus(json);
     return CopyOutBstr(retjson, json);
 }
+#else
+// 时间轴模块在 x86 上不编（OP_BUILD_INPUT_TIMELINE=OFF）。方法签名与 vtable 必须保持不变，
+// 否则 idl / 早期绑定调用方会错位，因此一律给出"未启用"的空实现。
+STDMETHODIMP OpAutomation::InputSyncEnable(LONG enable, LONG *ret) {
+    (void)enable;
+    if (!ret)
+        return E_POINTER;
+    *ret = 0;
+    return S_OK;
+}
+
+STDMETHODIMP OpAutomation::SetInputMonitor(LONG_PTR callback, LONG_PTR user, LONG *ret) {
+    (void)callback, (void)user;
+    if (!ret)
+        return E_POINTER;
+    *ret = 0;
+    return S_OK;
+}
+
+STDMETHODIMP OpAutomation::InputRecord(LONG action, BSTR path, BSTR *retpath, LONG *ret) {
+    (void)action, (void)path;
+    if (!retpath || !ret)
+        return E_POINTER;
+    *ret = 0;
+    return CopyOutBstr(retpath, wstring());
+}
+
+STDMETHODIMP OpAutomation::InputRecordGetPath(BSTR *retpath) {
+    if (!retpath)
+        return E_POINTER;
+    return CopyOutBstr(retpath, wstring());
+}
+
+STDMETHODIMP OpAutomation::InputPlayback(LONG action, BSTR path, DOUBLE speed, LONG loop, BSTR *retjson, LONG *ret) {
+    (void)action, (void)path, (void)speed, (void)loop;
+    if (!retjson || !ret)
+        return E_POINTER;
+    *ret = 0;
+    return CopyOutBstr(retjson, wstring());
+}
+
+STDMETHODIMP OpAutomation::InputSyncLink(LONG master, LONG slave, LONG enable, LONG *ret) {
+    (void)master, (void)slave, (void)enable;
+    if (!ret)
+        return E_POINTER;
+    *ret = 0;
+    return S_OK;
+}
+
+STDMETHODIMP OpAutomation::InputSyncStatus(BSTR *retjson) {
+    if (!retjson)
+        return E_POINTER;
+    return CopyOutBstr(retjson, wstring());
+}
+#endif
 
 // ===== YOLO 任务族（2026-11-22，id 498-506）=====
 STDMETHODIMP OpAutomation::YoloClassify(LONG x1, LONG y1, LONG x2, LONG y2, LONG top_k, BSTR *retstr, LONG *ret) {

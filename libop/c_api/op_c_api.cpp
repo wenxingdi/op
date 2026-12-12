@@ -144,9 +144,9 @@ int call_int(op_handle handle, Func &&func) {
 
 template <typename Func>
 int call_ret(op_handle handle, Func &&func) {
-    return call_int(handle, [&](op::Op &op) {
+    return call_int(handle, [&func](op::Op &op) {
         long ret = 0;
-        std::forward<Func>(func)(op, &ret);
+        func(op, &ret);
         return ret;
     });
 }
@@ -210,6 +210,7 @@ const wchar_t *call_json_string(op_handle handle, const wchar_t *fallback, Func 
     }
 }
 
+
 const wchar_t *safe_text(const wchar_t *text) {
     return text ? text : L"";
 }
@@ -230,6 +231,41 @@ void out_value(Target *target, Value value) {
 
 void out_int(int *target, long value) {
     out_value(target, value);
+}
+
+// 带 find_count 副输出的字符串调用（YOLO 检测/任务类导出）。
+//
+// 这类导出共 19 个，此前每个都手写一份「清空结果→调用→回填计数→rc<0 判非法→
+// catch(std)/catch(...) 各自 setlog + 回填 0 + 返回 nullptr」的样板，同一函数名
+// 在 try 与两个 catch 里重复出现三次。任何一处漏改都会让异常路径与正常路径分叉
+// （最典型的是异常时忘记把 find_count 归零，调用方会读到上一次调用的残留值）。
+//
+// Func 约定：long(op::Op &op, std::wstring &out, long *found)，返回值即该 API 的 rc。
+// 语义与原手写块完全等价：未成功时 find_count 一律为 0，失败返回 nullptr 而非 L""。
+template <typename Func>
+const wchar_t *call_string_with_count(op_handle handle, int *find_count, Func &&func) {
+    out_int(find_count, 0);
+    if (!handle)
+        return nullptr;
+
+    CallScope scope(handle);
+    try {
+        handle->string_result.clear();
+        long found = 0;
+        const long rc = std::forward<Func>(func)(handle->op, handle->string_result, &found);
+        if (rc < 0)
+            return nullptr; // 参数非法 / 任务不支持
+        out_int(find_count, found);
+        return handle->string_result.c_str();
+    } catch (const std::exception &e) {
+        setlog("op_c_api: exception escaped to C boundary in call_string_with_count: %s", e.what());
+        out_int(find_count, 0);
+        return nullptr;
+    } catch (...) {
+        setlog("op_c_api: unknown exception escaped to C boundary in call_string_with_count");
+        out_int(find_count, 0);
+        return nullptr;
+    }
 }
 
 template <typename Func>
@@ -3044,55 +3080,19 @@ int OP_CALL OpGetImageCount(op_handle handle) {
 /* ---- YOLO 增强（2026-11-21）：带过滤/截断的检测 ---- */
 const wchar_t *OP_CALL OpYoloDetectEx2(op_handle handle, int x1, int y1, int x2, int y2, double conf, double iou,
                                         const wchar_t *json_options, int *find_count) {
-    if (!handle) {
-        out_int(find_count, 0);
-        return nullptr;
-    }
-    try {
-        handle->string_result.clear();
-        long found = 0;
-        const long rc = handle->op.YoloDetectEx2(x1, y1, x2, y2, conf, iou, safe_text(json_options),
-                                                  handle->string_result, &found);
-        out_int(find_count, found);
-        if (rc < 0)
-            return nullptr; // 参数非法
-        return handle->string_result.c_str();
-    } catch (const std::exception &e) {
-        setlog("op_c_api: exception in OpYoloDetectEx2: %s", e.what());
-        out_int(find_count, 0);
-        return nullptr;
-    } catch (...) {
-        setlog("op_c_api: unknown exception in OpYoloDetectEx2");
-        out_int(find_count, 0);
-        return nullptr;
-    }
+    return call_string_with_count(handle, find_count,
+                                   [&](op::Op &op, std::wstring &r, long *found) {
+                                       return op.YoloDetectEx2(x1, y1, x2, y2, conf, iou, safe_text(json_options), r, found);
+                                   });
 }
 
 extern "C" {
 const wchar_t *OP_CALL OpYoloDetectFromFileEx2(op_handle handle, const wchar_t *file_name, double conf, double iou,
                                                 const wchar_t *json_options, int *find_count) {
-    if (!handle) {
-        out_int(find_count, 0);
-        return nullptr;
-    }
-    try {
-        handle->string_result.clear();
-        long found = 0;
-        const long rc = handle->op.YoloDetectFromFileEx2(safe_text(file_name), conf, iou, safe_text(json_options),
-                                                          handle->string_result, &found);
-        out_int(find_count, found);
-        if (rc < 0)
-            return nullptr; // 参数非法
-        return handle->string_result.c_str();
-    } catch (const std::exception &e) {
-        setlog("op_c_api: exception in OpYoloDetectFromFileEx2: %s", e.what());
-        out_int(find_count, 0);
-        return nullptr;
-    } catch (...) {
-        setlog("op_c_api: unknown exception in OpYoloDetectFromFileEx2");
-        out_int(find_count, 0);
-        return nullptr;
-    }
+    return call_string_with_count(handle, find_count,
+                                   [&](op::Op &op, std::wstring &r, long *found) {
+                                       return op.YoloDetectFromFileEx2(safe_text(file_name), conf, iou, safe_text(json_options), r, found);
+                                   });
 }
 }
 
@@ -3253,220 +3253,74 @@ const wchar_t *OP_CALL OpYoloDetectFromMem(op_handle handle, const wchar_t *imag
 const wchar_t *OP_CALL OpYoloDetectFromMemEx2(op_handle handle, const wchar_t *image_handle, int x1, int y1, int x2,
                                                int y2, double conf, double iou, const wchar_t *json_options,
                                                int *find_count) {
-    if (!handle) {
-        out_int(find_count, 0);
-        return nullptr;
-    }
-    try {
-        handle->string_result.clear();
-        long found = 0;
-        const long rc = handle->op.YoloDetectFromMemEx2(safe_text(image_handle), x1, y1, x2, y2, conf, iou,
-                                                         safe_text(json_options), handle->string_result, &found);
-        out_int(find_count, found);
-        if (rc < 0)
-            return nullptr; // 参数非法
-        return handle->string_result.c_str();
-    } catch (const std::exception &e) {
-        setlog("op_c_api: exception in OpYoloDetectFromMemEx2: %s", e.what());
-        out_int(find_count, 0);
-        return nullptr;
-    } catch (...) {
-        setlog("op_c_api: unknown exception in OpYoloDetectFromMemEx2");
-        out_int(find_count, 0);
-        return nullptr;
-    }
+    return call_string_with_count(handle, find_count,
+                                   [&](op::Op &op, std::wstring &r, long *found) {
+                                       return op.YoloDetectFromMemEx2(safe_text(image_handle), x1, y1, x2, y2, conf, iou, safe_text(json_options), r, found);
+                                   });
 }
 
 // ---- YOLO 任务维度（批 C 2026-11-22）----
 // rc<0 时返回 nullptr（与 Ex2 一致：参数非法/任务不支持），并由 find_count 置 0。
 const wchar_t *OP_CALL OpYoloClassify(op_handle handle, int x1, int y1, int x2, int y2, int top_k, int *find_count) {
-    if (!handle) {
-        out_int(find_count, 0);
-        return nullptr;
-    }
-    try {
-        handle->string_result.clear();
-        long found = 0;
-        const long rc = handle->op.YoloClassify(x1, y1, x2, y2, top_k, handle->string_result, &found);
-        out_int(find_count, found);
-        if (rc < 0)
-            return nullptr;
-        return handle->string_result.c_str();
-    } catch (const std::exception &e) {
-        setlog("op_c_api: exception in OpYoloClassify: %s", e.what());
-        out_int(find_count, 0);
-        return nullptr;
-    } catch (...) {
-        out_int(find_count, 0);
-        return nullptr;
-    }
+    return call_string_with_count(handle, find_count,
+                                   [&](op::Op &op, std::wstring &r, long *found) {
+                                       return op.YoloClassify(x1, y1, x2, y2, top_k, r, found);
+                                   });
 }
 
 const wchar_t *OP_CALL OpYoloClassifyFromFile(op_handle handle, const wchar_t *file_name, int top_k, int *find_count) {
-    if (!handle) {
-        out_int(find_count, 0);
-        return nullptr;
-    }
-    try {
-        handle->string_result.clear();
-        long found = 0;
-        const long rc = handle->op.YoloClassifyFromFile(safe_text(file_name), top_k, handle->string_result, &found);
-        out_int(find_count, found);
-        if (rc < 0)
-            return nullptr;
-        return handle->string_result.c_str();
-    } catch (const std::exception &e) {
-        setlog("op_c_api: exception in OpYoloClassifyFromFile: %s", e.what());
-        out_int(find_count, 0);
-        return nullptr;
-    } catch (...) {
-        out_int(find_count, 0);
-        return nullptr;
-    }
+    return call_string_with_count(handle, find_count,
+                                   [&](op::Op &op, std::wstring &r, long *found) {
+                                       return op.YoloClassifyFromFile(safe_text(file_name), top_k, r, found);
+                                   });
 }
 
 const wchar_t *OP_CALL OpYoloSegment(op_handle handle, int x1, int y1, int x2, int y2, double conf, double iou,
                                     int *find_count) {
-    if (!handle) {
-        out_int(find_count, 0);
-        return nullptr;
-    }
-    try {
-        handle->string_result.clear();
-        long found = 0;
-        const long rc = handle->op.YoloSegment(x1, y1, x2, y2, conf, iou, handle->string_result, &found);
-        out_int(find_count, found);
-        if (rc < 0)
-            return nullptr;
-        return handle->string_result.c_str();
-    } catch (const std::exception &e) {
-        setlog("op_c_api: exception in OpYoloSegment: %s", e.what());
-        out_int(find_count, 0);
-        return nullptr;
-    } catch (...) {
-        out_int(find_count, 0);
-        return nullptr;
-    }
+    return call_string_with_count(handle, find_count,
+                                   [&](op::Op &op, std::wstring &r, long *found) {
+                                       return op.YoloSegment(x1, y1, x2, y2, conf, iou, r, found);
+                                   });
 }
 
 const wchar_t *OP_CALL OpYoloSegmentFromFile(op_handle handle, const wchar_t *file_name, double conf, double iou,
                                              int *find_count) {
-    if (!handle) {
-        out_int(find_count, 0);
-        return nullptr;
-    }
-    try {
-        handle->string_result.clear();
-        long found = 0;
-        const long rc = handle->op.YoloSegmentFromFile(safe_text(file_name), conf, iou, handle->string_result, &found);
-        out_int(find_count, found);
-        if (rc < 0)
-            return nullptr;
-        return handle->string_result.c_str();
-    } catch (const std::exception &e) {
-        setlog("op_c_api: exception in OpYoloSegmentFromFile: %s", e.what());
-        out_int(find_count, 0);
-        return nullptr;
-    } catch (...) {
-        out_int(find_count, 0);
-        return nullptr;
-    }
+    return call_string_with_count(handle, find_count,
+                                   [&](op::Op &op, std::wstring &r, long *found) {
+                                       return op.YoloSegmentFromFile(safe_text(file_name), conf, iou, r, found);
+                                   });
 }
 
 const wchar_t *OP_CALL OpYoloPose(op_handle handle, int x1, int y1, int x2, int y2, double conf, double iou,
                                   int *find_count) {
-    if (!handle) {
-        out_int(find_count, 0);
-        return nullptr;
-    }
-    try {
-        handle->string_result.clear();
-        long found = 0;
-        const long rc = handle->op.YoloPose(x1, y1, x2, y2, conf, iou, handle->string_result, &found);
-        out_int(find_count, found);
-        if (rc < 0)
-            return nullptr;
-        return handle->string_result.c_str();
-    } catch (const std::exception &e) {
-        setlog("op_c_api: exception in OpYoloPose: %s", e.what());
-        out_int(find_count, 0);
-        return nullptr;
-    } catch (...) {
-        out_int(find_count, 0);
-        return nullptr;
-    }
+    return call_string_with_count(handle, find_count,
+                                   [&](op::Op &op, std::wstring &r, long *found) {
+                                       return op.YoloPose(x1, y1, x2, y2, conf, iou, r, found);
+                                   });
 }
 
 const wchar_t *OP_CALL OpYoloPoseFromFile(op_handle handle, const wchar_t *file_name, double conf, double iou,
                                           int *find_count) {
-    if (!handle) {
-        out_int(find_count, 0);
-        return nullptr;
-    }
-    try {
-        handle->string_result.clear();
-        long found = 0;
-        const long rc = handle->op.YoloPoseFromFile(safe_text(file_name), conf, iou, handle->string_result, &found);
-        out_int(find_count, found);
-        if (rc < 0)
-            return nullptr;
-        return handle->string_result.c_str();
-    } catch (const std::exception &e) {
-        setlog("op_c_api: exception in OpYoloPoseFromFile: %s", e.what());
-        out_int(find_count, 0);
-        return nullptr;
-    } catch (...) {
-        out_int(find_count, 0);
-        return nullptr;
-    }
+    return call_string_with_count(handle, find_count,
+                                   [&](op::Op &op, std::wstring &r, long *found) {
+                                       return op.YoloPoseFromFile(safe_text(file_name), conf, iou, r, found);
+                                   });
 }
 
 const wchar_t *OP_CALL OpYoloObb(op_handle handle, int x1, int y1, int x2, int y2, double conf, double iou,
                                  int *find_count) {
-    if (!handle) {
-        out_int(find_count, 0);
-        return nullptr;
-    }
-    try {
-        handle->string_result.clear();
-        long found = 0;
-        const long rc = handle->op.YoloObb(x1, y1, x2, y2, conf, iou, handle->string_result, &found);
-        out_int(find_count, found);
-        if (rc < 0)
-            return nullptr;
-        return handle->string_result.c_str();
-    } catch (const std::exception &e) {
-        setlog("op_c_api: exception in OpYoloObb: %s", e.what());
-        out_int(find_count, 0);
-        return nullptr;
-    } catch (...) {
-        out_int(find_count, 0);
-        return nullptr;
-    }
+    return call_string_with_count(handle, find_count,
+                                   [&](op::Op &op, std::wstring &r, long *found) {
+                                       return op.YoloObb(x1, y1, x2, y2, conf, iou, r, found);
+                                   });
 }
 
 const wchar_t *OP_CALL OpYoloObbFromFile(op_handle handle, const wchar_t *file_name, double conf, double iou,
                                          int *find_count) {
-    if (!handle) {
-        out_int(find_count, 0);
-        return nullptr;
-    }
-    try {
-        handle->string_result.clear();
-        long found = 0;
-        const long rc = handle->op.YoloObbFromFile(safe_text(file_name), conf, iou, handle->string_result, &found);
-        out_int(find_count, found);
-        if (rc < 0)
-            return nullptr;
-        return handle->string_result.c_str();
-    } catch (const std::exception &e) {
-        setlog("op_c_api: exception in OpYoloObbFromFile: %s", e.what());
-        out_int(find_count, 0);
-        return nullptr;
-    } catch (...) {
-        out_int(find_count, 0);
-        return nullptr;
-    }
+    return call_string_with_count(handle, find_count,
+                                   [&](op::Op &op, std::wstring &r, long *found) {
+                                       return op.YoloObbFromFile(safe_text(file_name), conf, iou, r, found);
+                                   });
 }
 
 const wchar_t *OP_CALL OpYoloGetModelInfo(op_handle handle) {
@@ -3479,202 +3333,67 @@ const wchar_t *OP_CALL OpYoloGetModelInfo(op_handle handle) {
 
 const wchar_t *OP_CALL OpYoloClassifyEx2(op_handle handle, int x1, int y1, int x2, int y2, int top_k,
                                          const wchar_t *json_options, int *find_count) {
-    if (!handle) {
-        out_int(find_count, 0);
-        return nullptr;
-    }
-    try {
-        handle->string_result.clear();
-        long found = 0;
-        const long rc =
-            handle->op.YoloClassifyEx2(x1, y1, x2, y2, top_k, safe_text(json_options), handle->string_result, &found);
-        out_int(find_count, found);
-        if (rc < 0)
-            return nullptr; // 参数非法：显式失败，与"没结果 0"区分
-        return handle->string_result.c_str();
-    } catch (const std::exception &e) {
-        setlog("op_c_api: exception in OpYoloClassifyEx2: %s", e.what());
-        out_int(find_count, 0);
-        return nullptr;
-    } catch (...) {
-        out_int(find_count, 0);
-        return nullptr;
-    }
+    return call_string_with_count(handle, find_count,
+                                   [&](op::Op &op, std::wstring &r, long *found) {
+                                       return op.YoloClassifyEx2(x1, y1, x2, y2, top_k, safe_text(json_options), r,
+                                                                 found);
+                                   });
 }
 
 const wchar_t *OP_CALL OpYoloClassifyFromFileEx2(op_handle handle, const wchar_t *file_name, int top_k,
                                                  const wchar_t *json_options, int *find_count) {
-    if (!handle) {
-        out_int(find_count, 0);
-        return nullptr;
-    }
-    try {
-        handle->string_result.clear();
-        long found = 0;
-        const long rc = handle->op.YoloClassifyFromFileEx2(safe_text(file_name), top_k, safe_text(json_options),
-                                                           handle->string_result, &found);
-        out_int(find_count, found);
-        if (rc < 0)
-            return nullptr;
-        return handle->string_result.c_str();
-    } catch (const std::exception &e) {
-        setlog("op_c_api: exception in OpYoloClassifyFromFileEx2: %s", e.what());
-        out_int(find_count, 0);
-        return nullptr;
-    } catch (...) {
-        out_int(find_count, 0);
-        return nullptr;
-    }
+    return call_string_with_count(handle, find_count,
+                                   [&](op::Op &op, std::wstring &r, long *found) {
+                                       return op.YoloClassifyFromFileEx2(safe_text(file_name), top_k, safe_text(json_options), r, found);
+                                   });
 }
 
 const wchar_t *OP_CALL OpYoloSegmentEx2(op_handle handle, int x1, int y1, int x2, int y2, double conf, double iou,
                                         const wchar_t *json_options, int *find_count) {
-    if (!handle) {
-        out_int(find_count, 0);
-        return nullptr;
-    }
-    try {
-        handle->string_result.clear();
-        long found = 0;
-        const long rc = handle->op.YoloSegmentEx2(x1, y1, x2, y2, conf, iou, safe_text(json_options),
-                                                  handle->string_result, &found);
-        out_int(find_count, found);
-        if (rc < 0)
-            return nullptr;
-        return handle->string_result.c_str();
-    } catch (const std::exception &e) {
-        setlog("op_c_api: exception in OpYoloSegmentEx2: %s", e.what());
-        out_int(find_count, 0);
-        return nullptr;
-    } catch (...) {
-        out_int(find_count, 0);
-        return nullptr;
-    }
+    return call_string_with_count(handle, find_count,
+                                   [&](op::Op &op, std::wstring &r, long *found) {
+                                       return op.YoloSegmentEx2(x1, y1, x2, y2, conf, iou, safe_text(json_options), r, found);
+                                   });
 }
 
 const wchar_t *OP_CALL OpYoloSegmentFromFileEx2(op_handle handle, const wchar_t *file_name, double conf, double iou,
                                                 const wchar_t *json_options, int *find_count) {
-    if (!handle) {
-        out_int(find_count, 0);
-        return nullptr;
-    }
-    try {
-        handle->string_result.clear();
-        long found = 0;
-        const long rc = handle->op.YoloSegmentFromFileEx2(safe_text(file_name), conf, iou, safe_text(json_options),
-                                                          handle->string_result, &found);
-        out_int(find_count, found);
-        if (rc < 0)
-            return nullptr;
-        return handle->string_result.c_str();
-    } catch (const std::exception &e) {
-        setlog("op_c_api: exception in OpYoloSegmentFromFileEx2: %s", e.what());
-        out_int(find_count, 0);
-        return nullptr;
-    } catch (...) {
-        out_int(find_count, 0);
-        return nullptr;
-    }
+    return call_string_with_count(handle, find_count,
+                                   [&](op::Op &op, std::wstring &r, long *found) {
+                                       return op.YoloSegmentFromFileEx2(safe_text(file_name), conf, iou, safe_text(json_options), r, found);
+                                   });
 }
 
 const wchar_t *OP_CALL OpYoloPoseEx2(op_handle handle, int x1, int y1, int x2, int y2, double conf, double iou,
                                      const wchar_t *json_options, int *find_count) {
-    if (!handle) {
-        out_int(find_count, 0);
-        return nullptr;
-    }
-    try {
-        handle->string_result.clear();
-        long found = 0;
-        const long rc = handle->op.YoloPoseEx2(x1, y1, x2, y2, conf, iou, safe_text(json_options),
-                                               handle->string_result, &found);
-        out_int(find_count, found);
-        if (rc < 0)
-            return nullptr;
-        return handle->string_result.c_str();
-    } catch (const std::exception &e) {
-        setlog("op_c_api: exception in OpYoloPoseEx2: %s", e.what());
-        out_int(find_count, 0);
-        return nullptr;
-    } catch (...) {
-        out_int(find_count, 0);
-        return nullptr;
-    }
+    return call_string_with_count(handle, find_count,
+                                   [&](op::Op &op, std::wstring &r, long *found) {
+                                       return op.YoloPoseEx2(x1, y1, x2, y2, conf, iou, safe_text(json_options), r, found);
+                                   });
 }
 
 const wchar_t *OP_CALL OpYoloPoseFromFileEx2(op_handle handle, const wchar_t *file_name, double conf, double iou,
                                              const wchar_t *json_options, int *find_count) {
-    if (!handle) {
-        out_int(find_count, 0);
-        return nullptr;
-    }
-    try {
-        handle->string_result.clear();
-        long found = 0;
-        const long rc = handle->op.YoloPoseFromFileEx2(safe_text(file_name), conf, iou, safe_text(json_options),
-                                                       handle->string_result, &found);
-        out_int(find_count, found);
-        if (rc < 0)
-            return nullptr;
-        return handle->string_result.c_str();
-    } catch (const std::exception &e) {
-        setlog("op_c_api: exception in OpYoloPoseFromFileEx2: %s", e.what());
-        out_int(find_count, 0);
-        return nullptr;
-    } catch (...) {
-        out_int(find_count, 0);
-        return nullptr;
-    }
+    return call_string_with_count(handle, find_count,
+                                   [&](op::Op &op, std::wstring &r, long *found) {
+                                       return op.YoloPoseFromFileEx2(safe_text(file_name), conf, iou, safe_text(json_options), r, found);
+                                   });
 }
 
 const wchar_t *OP_CALL OpYoloObbEx2(op_handle handle, int x1, int y1, int x2, int y2, double conf, double iou,
                                     const wchar_t *json_options, int *find_count) {
-    if (!handle) {
-        out_int(find_count, 0);
-        return nullptr;
-    }
-    try {
-        handle->string_result.clear();
-        long found = 0;
-        const long rc = handle->op.YoloObbEx2(x1, y1, x2, y2, conf, iou, safe_text(json_options),
-                                              handle->string_result, &found);
-        out_int(find_count, found);
-        if (rc < 0)
-            return nullptr;
-        return handle->string_result.c_str();
-    } catch (const std::exception &e) {
-        setlog("op_c_api: exception in OpYoloObbEx2: %s", e.what());
-        out_int(find_count, 0);
-        return nullptr;
-    } catch (...) {
-        out_int(find_count, 0);
-        return nullptr;
-    }
+    return call_string_with_count(handle, find_count,
+                                   [&](op::Op &op, std::wstring &r, long *found) {
+                                       return op.YoloObbEx2(x1, y1, x2, y2, conf, iou, safe_text(json_options), r, found);
+                                   });
 }
 
 const wchar_t *OP_CALL OpYoloObbFromFileEx2(op_handle handle, const wchar_t *file_name, double conf, double iou,
                                             const wchar_t *json_options, int *find_count) {
-    if (!handle) {
-        out_int(find_count, 0);
-        return nullptr;
-    }
-    try {
-        handle->string_result.clear();
-        long found = 0;
-        const long rc = handle->op.YoloObbFromFileEx2(safe_text(file_name), conf, iou, safe_text(json_options),
-                                                      handle->string_result, &found);
-        out_int(find_count, found);
-        if (rc < 0)
-            return nullptr;
-        return handle->string_result.c_str();
-    } catch (const std::exception &e) {
-        setlog("op_c_api: exception in OpYoloObbFromFileEx2: %s", e.what());
-        out_int(find_count, 0);
-        return nullptr;
-    } catch (...) {
-        out_int(find_count, 0);
-        return nullptr;
-    }
+    return call_string_with_count(handle, find_count,
+                                   [&](op::Op &op, std::wstring &r, long *found) {
+                                       return op.YoloObbFromFileEx2(safe_text(file_name), conf, iou, safe_text(json_options), r, found);
+                                   });
 }
 
 // ---- YOLO 模型平台（2026-11-23）----
@@ -3775,7 +3494,10 @@ const wchar_t *OP_CALL OpDisassemble(op_handle handle, const wchar_t *bytes_hex,
 // 监听回调是 C 侧的 `void (*)(const op_input_event_view*, void*)`，而 op::Op 收的是
 // 自己的同名 typedef；两者**布局相同**（都是同一个 struct 的指针 + void*），
 // 直接 reinterpret_cast 即可，不需要再做一层胶水（多一层就多一处可能写错签名的地方）。
+// x86 不编时间轴模块（OP_BUILD_INPUT_TIMELINE=OFF）：这里给出同名导出但一律报"未启用"，
+// 保证导入表稳定、调用方不会遇到 GetProcAddress 找不到符号。
 extern "C" {
+#if OP_BUILD_INPUT_TIMELINE
 int OP_CALL OpInputSyncEnable(op_handle handle, int enable, int *ret) {
     out_int(ret, 0);
     return call_ret(handle, [&](op::Op &op, long *r) {
@@ -3852,7 +3574,45 @@ int OP_CALL OpInputSyncLink(op_handle handle, int master, int slave, int enable,
         out_int(ret, *r);
     });
 }
+#else
+int OP_CALL OpInputSyncEnable(op_handle handle, int enable, int *ret) {
+    (void)handle, (void)enable;
+    out_int(ret, 0);
+    return 0;
+}
 
+int OP_CALL OpSetInputMonitor(op_handle handle, op_input_monitor_callback callback, void *user, int *ret) {
+    (void)handle, (void)callback, (void)user;
+    out_int(ret, 0);
+    return 0;
+}
+
+const wchar_t *OP_CALL OpInputRecord(op_handle handle, int action, const wchar_t *path, int *ret) {
+    (void)handle, (void)action, (void)path;
+    out_int(ret, 0);
+    return L"";
+}
+
+const wchar_t *OP_CALL OpInputRecordGetPath(op_handle handle) {
+    (void)handle;
+    return L"";
+}
+
+const wchar_t *OP_CALL OpInputPlayback(op_handle handle, int action, const wchar_t *path, double speed, int loop,
+                                        int *ret) {
+    (void)handle, (void)action, (void)path, (void)speed, (void)loop;
+    out_int(ret, 0);
+    return nullptr;
+}
+
+int OP_CALL OpInputSyncLink(op_handle handle, int master, int slave, int enable, int *ret) {
+    (void)handle, (void)master, (void)slave, (void)enable;
+    out_int(ret, 0);
+    return 0;
+}
+#endif
+
+#if OP_BUILD_INPUT_TIMELINE
 const wchar_t *OP_CALL OpInputSyncStatus(op_handle handle) {
     return call_string(handle, [&](op::Op &op, std::wstring &json) { op.InputSyncStatus(json); });
 }
@@ -3861,6 +3621,17 @@ const void *OP_CALL OpInputBusIdentity(op_handle handle) {
     (void)handle;
     return op::input::InputEventBus::instance().identity();
 }
+#else
+const wchar_t *OP_CALL OpInputSyncStatus(op_handle handle) {
+    (void)handle;
+    return L"";
+}
+
+const void *OP_CALL OpInputBusIdentity(op_handle handle) {
+    (void)handle;
+    return nullptr;
+}
+#endif
 }
 
 /* ============================ 系统信息（批次 C 2026-12-10）============================ */

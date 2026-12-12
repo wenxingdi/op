@@ -1,4 +1,4 @@
-﻿#include "OpContext.h"
+#include "OpContext.h"
 #include "OpResult.h"
 
 #include "base/AutomationModes.h"
@@ -425,6 +425,13 @@ void op::Op::WheelUp(long *ret) {
 // 这里只做句柄/日志/返回值这层外壳。
 
 void op::Op::SetSimMode(long mode, long *ret) {
+    {
+        std::FILE *fp = std::fopen("ssm.log", "a");
+        if (fp) {
+            std::fprintf(fp, "[SetSimMode] module=%p mode=%ld\n", (void *)&internal::set_sim_message_mode, mode);
+            std::fclose(fp);
+        }
+    }
     internal::set_result(ret, 0L);
     if (mode != 0 && mode != 1) {
         setlog(L"SetSimMode: 非法 mode=%ld（0=硬件级 1=消息级）", mode);

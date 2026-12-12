@@ -140,6 +140,22 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../libop/opencv/TemplateMatcher.h"
   endif()
 endif()
 
+# 时间轴模块的测试只在模块本身被编时存在（x86 关掉）。
+if(OP_BUILD_INPUT_TIMELINE)
+  set(_op_timeline_tests
+    "input_timeline_batch_test.cpp"
+    "input_timeline_bus_test.cpp")
+else()
+  set(_op_timeline_tests "")
+endif()
+if(OP_BUILD_INPUT_TIMELINE)
+  set(_op_timeline_bus_sources
+    "../libop/input/InputEvent.cpp"
+    "../libop/input/InputEventBus.cpp")
+else()
+  set(_op_timeline_bus_sources "")
+endif()
+
 set(OP_TEST_SOURCES
   "main.cpp"
   "test_support.cpp"
@@ -209,10 +225,8 @@ set(OP_TEST_SOURCES
   "dpi_context_test.cpp"
   # 时间轴层（批 E 2026-11-22）：录制 / 回放 / 监听 / 主从同步。
   # 全部走 C API 导出层 + 自建测试窗口（windows 绑定），不产生全局鼠标移动。
-  "input_timeline_batch_test.cpp"
-  # 总线**跨模块共享**判据（两个 DLL 必须是同一条总线）。与上者是两类不同的问题：
-  # 上者测功能，这条测"进程里到底有几份单例"。
-  "input_timeline_bus_test.cpp"
+  # x86 下该模块不编，测试同步摘掉。
+  ${_op_timeline_tests}
   # P2 第二十二批（2026-10-15）：内存三件套 + 模块列表，全部走本进程闭环。
   "memory_ext_test.cpp"
   # 批次 E（2026-12-10）：内存类型化搜索（FindInt/Float/Double/String）+ 进程管理侧
@@ -309,9 +323,8 @@ set(OP_TEST_SOURCES
   "../libop/input/keyboard/WinKeyboard.cpp"
   # 时间轴层（批 E 2026-11-22）：WinMouse/KeyboardBackend 出口调 emit_input_event，
   # 而这两个 .cpp 被直接编进本目标（op_com 只导出 op.def 里的符号），
-  # 所以总线实现也必须编进来，否则 LNK2019。
-  "../libop/input/InputEvent.cpp"
-  "../libop/input/InputEventBus.cpp"
+  # 所以总线实现也必须编进来，否则 LNK2019。x86 关掉时间轴时同样摘掉。
+  ${_op_timeline_bus_sources}
   # InputEvent.cpp 的 JSONL 解析走 json/JsonValue（录制文件可能被人工编辑，容忍空格/
   # 字段顺序比手写解析更实际），所以 JsonValue.cpp 也要编进来。
   "../libop/json/JsonValue.cpp"
@@ -382,6 +395,12 @@ target_sources(op_test PRIVATE "${PROJECT_SOURCE_DIR}/libop/net/VncAddr.cpp"
                                "${PROJECT_SOURCE_DIR}/libop/net/vnc/VncCodec.cpp"
                                "${PROJECT_SOURCE_DIR}/libop/net/vnc/VncCrypto.cpp")
 target_compile_definitions(op_test PRIVATE _UNICODE UNICODE _CMAKE_BUILD)
+# 与 libop 保持同一份时间轴开关（WinMouse/KeyboardBackend 直接被编进本目标）。
+if(OP_BUILD_INPUT_TIMELINE)
+  target_compile_definitions(op_test PRIVATE OP_BUILD_INPUT_TIMELINE=1)
+else()
+  target_compile_definitions(op_test PRIVATE OP_BUILD_INPUT_TIMELINE=0)
+endif()
 if(DEFINED OP_ARCH_DEFINITION AND NOT OP_ARCH_DEFINITION STREQUAL "")
   target_compile_definitions(op_test PRIVATE "${OP_ARCH_DEFINITION}")
 endif()

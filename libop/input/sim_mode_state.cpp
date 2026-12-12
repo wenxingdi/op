@@ -9,6 +9,8 @@
 #include "../op/OpResult.h"
 
 #include <Windows.h>
+#include <cstdio>
+#include <cstdlib>
 
 #include <atomic>
 #include <mutex>
@@ -19,7 +21,60 @@ namespace {
 // 目标窗口能收到 WM_MOUSEMOVE/WM_LBUTTONDOWN 等消息（后台自动化），
 // 但**不会**移动真实光标，也不会触发全局钩子链。未绑定窗口时消息无处可发，
 // 各入口自行退化为硬件级。
-std::atomic<bool> g_sim_message_mode{false};
+//
+// 跨模块共享（2026-12-12 x86 踩坑）：本文件在 exe 与各 DLL 里各编一份，
+// `std::atomic<bool>` 是各自独立的全局变量。`OpSetSimMode` 从 exe 调用、
+// `WinMouse::MoveTo` 在 DLL 里读，两边读到的是不同值 → IN_WINDOWS 路径失效、
+// SendInput 返回 0。这里用命名共享内存做单一事实来源。
+struct SharedSimSlot {
+    unsigned long magic;
+    // 0 = off, 1 = on. 用 volatile 确保编译器不做寄存器缓存优化。
+    volatile unsigned long sim_on;
+};
+
+constexpr unsigned long kSimMagic = 0x53494D4Du; // 'SIMD'
+
+SharedSimSlot *shared_sim_slot() {
+    static SharedSimSlot *cached = nullptr;
+    if (cached)
+        return cached;
+    const wchar_t name[] = L"Local\\op_sim_message_mode";
+    HANDLE map = ::CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(SharedSimSlot), name);
+    if (!map)
+        return nullptr;
+    auto *view = static_cast<SharedSimSlot *>(::MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(SharedSimSlot)));
+    if (!view) {
+        ::CloseHandle(map);
+        return nullptr;
+    }
+    // 第一个到达的模块初始化哨兵；其余复用。
+    unsigned long expected = 0;
+    if (::InterlockedCompareExchange(&view->magic, kSimMagic, expected) == 0) {
+        view->sim_on = 0;
+    }
+    // 故意不 CloseHandle(map)：句柄随进程结束回收。
+    cached = view;
+    return cached;
+}
+
+} // namespace
+
+namespace op {
+namespace internal {
+
+bool sim_message_mode() {
+    SharedSimSlot *slot = shared_sim_slot();
+    if (!slot)
+        return false;
+    return slot->sim_on != 0;
+}
+
+void set_sim_message_mode(bool enabled) {
+    SharedSimSlot *slot = shared_sim_slot();
+    if (!slot)
+        return;
+    slot->sim_on = enabled ? 1 : 0;
+}
 
 // 关闭指针加速前的原始参数（EnableMouseAccuracy(1) 时保存，EnableMouseAccuracy(0) 还原）。
 // 同一把锁串行化"读-保存-写"三步，避免两个线程同时首次调用时把「已加速态」当原值存下来。
@@ -33,27 +88,10 @@ struct MouseAccelSnapshot {
 
 MouseAccelSnapshot g_mouse_accel;
 
-} // namespace
-
-namespace op {
-namespace internal {
-
-bool sim_message_mode() {
-    return g_sim_message_mode.load(std::memory_order_relaxed);
-}
-
-void set_sim_message_mode(bool enabled) {
-    g_sim_message_mode.store(enabled, std::memory_order_relaxed);
-}
-
-namespace {
-
 template <typename Fn> void with_accel_snapshot(Fn &&fn) {
     std::lock_guard<std::mutex> lock(g_mouse_accel.mutex);
     fn(g_mouse_accel);
 }
-
-} // namespace
 
 long disable_mouse_acceleration() {
     long ret = 0;

@@ -67,79 +67,24 @@ long WinKeyboard::GetKeyState(long vk_code) {
     return (::GetAsyncKeyState(vk_code) & 0x8000) ? 1 : 0;
 }
 
-long WinKeyboard::KeyDown(long vk_code) {
+// KeyDown / KeyUp 的三种模式（IN_NORMAL / IN_NORMAL2 / IN_WINDOWS）逐字同构，
+// 唯一差别是「按下 vs 抬起」这一个布尔量：影响 dwFlags 的 KEYEVENTF_KEYUP、
+// 消息类型（WM_KEYDOWN/WM_SYSKEYDOWN ↔ WM_KEYUP/WM_SYSKEYUP）、
+// BuildKeyLParam 的 is_up 入参，以及修饰键状态位取 true 还是 false。
+// 此前两份各 ~60 行的 switch 是手动同步维护的——扩展键标志、Alt 上下文这类
+// 细节漏改一边就会出「按下正常、抬起卡键」。收成一份后差异只剩一个参数。
+long WinKeyboard::SendKey(long vk_code, bool is_up) {
     long ret = 0;
-    // vk_code = toupper(vk_code);
+    const bool is_extended = key_message::IsExtendedVirtualKey(static_cast<UINT>(vk_code));
+    const DWORD up_flag = is_up ? KEYEVENTF_KEYUP : 0;
 
     switch (_mode) {
     case INPUT_TYPE::IN_NORMAL: {
-
-        INPUT Input = {0};
-        Input.type = INPUT_KEYBOARD;
-        Input.ki.wVk = (WORD)vk_code;
-        Input.ki.wScan = 0;
-        Input.ki.dwFlags = 0;
-
-        /*The function returns the number of events that it successfully inserted into the keyboard or mouse input
-        stream. If the function returns zero, the input was already blocked by another thread. To get extended error
-        information, call GetLastError. This function fails when it is blocked by UIPI. Note that neither GetLastError
-        nor the return value will indicate the failure was caused by UIPI blocking.
-        */
-        ret = ::SendInput(1, &Input, sizeof(INPUT));
-        break;
-    }
-    case INPUT_TYPE::IN_NORMAL2: {
-        INPUT Input = {0};
-        Input.type = INPUT_KEYBOARD;
-        Input.ki.wVk = 0;
-        Input.ki.wScan = MapVirtualKey(vk_code, MAPVK_VK_TO_VSC);
-        Input.ki.dwFlags = KEYEVENTF_SCANCODE;
-        // 扫描码模式下，扩展键还需要补扩展键标志。
-        if (key_message::IsExtendedVirtualKey(static_cast<UINT>(vk_code)))
-            Input.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
-        ret = ::SendInput(1, &Input, sizeof(INPUT));
-        if (ret == 0)
-            setlog("op:IN_NORMAL2 erro code:%s", GetLastErrorAsString().c_str());
-        break;
-    }
-    case INPUT_TYPE::IN_WINDOWS: {
-        // windows 模式下补扩展键标志，并在 Alt 参与时切到系统键消息。
-        const bool use_system_message = is_alt_vk(vk_code) || _alt_down;
-        const bool alt_context = _alt_down && !is_alt_vk(vk_code);
-        const UINT message = use_system_message ? WM_SYSKEYDOWN : WM_KEYDOWN;
-        const LPARAM lparam = key_message::BuildKeyLParam(static_cast<UINT>(vk_code), false, alt_context);
-
-        ret = message::SendTimeout(_hwnd, message, vk_code, lparam);
-        if (ret == 0)
-            setlog("error code=%d", GetLastError());
-        else {
-            if (is_shift_vk(vk_code))
-                _shift_down = true;
-            else if (is_ctrl_vk(vk_code))
-                _ctrl_down = true;
-            else if (is_alt_vk(vk_code))
-                _alt_down = true;
-        }
-        break;
-    }
-    }
-
-    if (ret)
-        trace_key(vk_code, 0);
-    return ret;
-}
-
-long WinKeyboard::KeyUp(long vk_code) {
-    long ret = 0;
-    // vk_code = toupper(vk_code);
-    switch (_mode) {
-    case INPUT_TYPE::IN_NORMAL: {
-
         INPUT Input = {0};
         Input.type = INPUT_KEYBOARD;
         Input.ki.wVk = static_cast<WORD>(vk_code);
         Input.ki.wScan = 0;
-        Input.ki.dwFlags = KEYEVENTF_KEYUP;
+        Input.ki.dwFlags = up_flag;
 
         /*The function returns the number of events that it successfully inserted into the keyboard or mouse input
         stream. If the function returns zero, the input was already blocked by another thread. To get extended error
@@ -154,41 +99,50 @@ long WinKeyboard::KeyUp(long vk_code) {
         Input.type = INPUT_KEYBOARD;
         Input.ki.wVk = 0;
         Input.ki.wScan = MapVirtualKey(vk_code, MAPVK_VK_TO_VSC);
-        Input.ki.dwFlags = KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP;
-        // 抬键时保持和按下阶段一致的扩展键标志。
-        if (key_message::IsExtendedVirtualKey(static_cast<UINT>(vk_code)))
+        Input.ki.dwFlags = KEYEVENTF_SCANCODE | up_flag;
+        // 扫描码模式下，扩展键在按下与抬起两个阶段都要补扩展键标志。
+        if (is_extended)
             Input.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
         ret = ::SendInput(1, &Input, sizeof(INPUT));
         if (ret == 0)
             setlog("op:IN_NORMAL2 erro code:%s", GetLastErrorAsString().c_str());
         break;
     }
-
     case INPUT_TYPE::IN_WINDOWS: {
-        // 抬键时保持和按下阶段一致的消息类型与 lParam 位语义。
+        // Alt 参与时切到系统键消息；按下/抬起只在消息类型与 is_up 上分叉。
         const bool use_system_message = is_alt_vk(vk_code) || _alt_down;
         const bool alt_context = _alt_down && !is_alt_vk(vk_code);
-        const UINT message = use_system_message ? WM_SYSKEYUP : WM_KEYUP;
-        const LPARAM lparam = key_message::BuildKeyLParam(static_cast<UINT>(vk_code), true, alt_context);
+        const UINT message = is_up ? (use_system_message ? WM_SYSKEYUP : WM_KEYUP)
+                                   : (use_system_message ? WM_SYSKEYDOWN : WM_KEYDOWN);
+        const LPARAM lparam = key_message::BuildKeyLParam(static_cast<UINT>(vk_code), is_up, alt_context);
 
         ret = message::SendTimeout(_hwnd, message, vk_code, lparam);
         if (ret == 0)
             setlog("error code=%d", GetLastError());
         else {
+            // 修饰键状态位：按下置 true，抬起置 false。
             if (is_shift_vk(vk_code))
-                _shift_down = false;
+                _shift_down = !is_up;
             else if (is_ctrl_vk(vk_code))
-                _ctrl_down = false;
+                _ctrl_down = !is_up;
             else if (is_alt_vk(vk_code))
-                _alt_down = false;
+                _alt_down = !is_up;
         }
         break;
     }
     }
 
     if (ret)
-        trace_key(vk_code, KEYEVENTF_KEYUP);
+        trace_key(vk_code, is_up ? KEYEVENTF_KEYUP : 0);
     return ret;
+}
+
+long WinKeyboard::KeyDown(long vk_code) {
+    return SendKey(vk_code, false);
+}
+
+long WinKeyboard::KeyUp(long vk_code) {
+    return SendKey(vk_code, true);
 }
 
 long WinKeyboard::WaitKey(long vk_code, unsigned long time_out) {

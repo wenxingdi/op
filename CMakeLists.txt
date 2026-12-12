@@ -41,6 +41,9 @@ endif()
 option(build_swig_py "build swig py,requrie python" ON)
 option(OP_PYTHON_WHEEL "Build for pip wheel packaging" OFF)
 option(OP_BUILD_TESTS "Build test targets" ON)
+# 时间轴模块（录制 / 回放 / 监听 / 主从同步）。x86 上 call_ret 返回链存在未定位的行为差异，
+# 该模块在 x86 下整体关闭：不编源码、不导出 API、不编测试。
+option(OP_BUILD_INPUT_TIMELINE "Build input timeline module (record/playback/monitor)" ON)
 
 if(OP_PYTHON_WHEEL)
     set(build_swig_py ON CACHE BOOL "build swig py,requrie python" FORCE)
@@ -61,6 +64,15 @@ elseif(CMAKE_CXX_COMPILER_ARCHITECTURE_ID MATCHES "x64")
     set(_op_target_is_64bit TRUE)
 endif()
 message(STATUS "op: target 64-bit = ${_op_target_is_64bit}")
+
+# 时间轴模块只在 64 位构建里存在（见上方 option 注释）。
+# 这里**不**复用上面的 _op_target_is_64bit：NMake 生成器下它在 project() 之前被判成
+# FALSE（上面那段注释自己就记了这个坑），拿它做判断会把 x64 也一起关掉。
+# 直接看 CMAKE_SIZEOF_VOID_P —— 配置阶段它一定已就绪，8 就是 64 位。
+if(DEFINED CMAKE_SIZEOF_VOID_P AND NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    set(OP_BUILD_INPUT_TIMELINE OFF CACHE BOOL "Build input timeline module (record/playback/monitor)" FORCE)
+endif()
+message(STATUS "op: input timeline = ${OP_BUILD_INPUT_TIMELINE} (void* = ${CMAKE_SIZEOF_VOID_P})")
 
 
 # 检查头文件是否设置正确

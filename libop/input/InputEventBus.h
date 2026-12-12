@@ -39,6 +39,13 @@
 
 #include <Windows.h>
 
+// 时间轴模块在 x86 上整体不编（见顶层 CMakeLists 的 OP_BUILD_INPUT_TIMELINE）。
+// 输入后端仍会无条件调 emit_input_event，这里在关闭时分流到空实现，
+// 后端代码一行都不用改，也不会留下未解析符号。
+#ifndef OP_BUILD_INPUT_TIMELINE
+#define OP_BUILD_INPUT_TIMELINE 1
+#endif
+
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -162,6 +169,7 @@ class InputEventBus {
     void ensure_worker_running();
 
     struct Impl;
+
     Impl *impl_;
 };
 
@@ -197,8 +205,23 @@ class InstanceInputBinder {
     long previous_;
 };
 
+#if OP_BUILD_INPUT_TIMELINE
 // 后端调用入口。owner 是 op 实例 id；bus 关闭时几乎零成本。
 void emit_input_event(long owner_id, InputEvent event);
+#else
+// 时间轴模块未编入：记录/监听/回放全部不存在，事件在产生点就被丢掉。
+inline void emit_input_event(long owner_id, InputEvent event) {
+    (void)owner_id;
+    (void)event;
+}
+#endif
+
+// 跨模块投递的真实实现：把执行交给**持有 Impl 的那个模块**，避免别的模块用自己的
+// 静态 CRT 去碰 std::map/std::vector（2026-12-12 x86 踩坑，详见 .cpp 里
+// SharedBusSlot 的说明）。业务代码一律用 emit_input_event，不要直接调这个。
+#if OP_BUILD_INPUT_TIMELINE
+void emit_via_shared_bus(long owner_id, const InputEvent &event);
+#endif
 
 } // namespace op::input
 

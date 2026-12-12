@@ -1,5 +1,7 @@
 // #include "stdafx.h"
 #include "BindingSession.h"
+
+#include <cstdio>
 #include "../base/AutomationModes.h"
 #include "../base/Environment.h"
 #include "../base/Utils.h"
