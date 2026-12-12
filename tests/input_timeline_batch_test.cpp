@@ -492,6 +492,84 @@ TEST_F(TimelineFixture, PlaybackLoadReportsCountAndBound) {
 }
 
 // 读一个不存在的文件：必须显式失败（ok=0 + error），不能返回"0 条事件的成功"
+// ---- 系统级采集 C API（2026-12-10 第八批）----
+
+// 端到端：C API 开系统采集 → SendInput 造事件 → STOP 报条数 → 文件里真的有多行 JSONL。
+// 这条把"采集器 / 落盘 / C API 三件套"串起来验，而不是各验各的。
+TEST_F(TimelineFixture, SystemRecordCapturesInjectedWhenAsked) {
+    const std::wstring path = test_support::GetTempBmpPath(L"op_sysrec_e2e.jsonl");
+    ::DeleteFileW(path.c_str());
+
+    int ret = 0;
+    // capture_injected=1：本用例要录的是 SendInput 造的事件（真人操作在 CI 里不存在）
+    const std::wstring started = Take(OpInputRecordSystemEx(handle, 0 /*START*/, path.c_str(),
+                                                            L"{\"capture_injected\":1,\"poll_interval_ms\":0}", &ret));
+    ASSERT_EQ(1, ret) << started;
+
+    {
+        INPUT in{};
+        in.type = INPUT_MOUSE;
+        in.mi.dx = 5;
+        in.mi.dy = 6;
+        in.mi.dwFlags = MOUSEEVENTF_MOVE;
+        ::SendInput(1, &in, sizeof(INPUT));
+    }
+    ::Sleep(120);
+
+    ret = -1;
+    const std::wstring stopped = Take(OpInputRecordSystem(handle, 1 /*STOP*/, nullptr, &ret));
+    EXPECT_GE(ret, 1) << "应至少采到一次移动：" << stopped;
+    EXPECT_NE(std::wstring::npos, stopped.find(L"\"ok\":1")) << stopped;
+
+    // 文件必须真的写出内容（逐行 JSONL），否则"采集器能跑"只是个空壳
+    FILE *f = _wfopen(path.c_str(), L"rb");
+    ASSERT_NE(nullptr, f) << "落盘文件不存在：" << std::wstring(path.c_str());
+    std::string content;
+    char buf[512];
+    size_t n;
+    while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0)
+        content.append(buf, n);
+    std::fclose(f);
+    ::DeleteFileW(path.c_str());
+
+    EXPECT_GT(content.size(), 0u) << "落盘文件是空的";
+    EXPECT_NE(std::string::npos, content.find("mouse")) << "落盘内容不像事件行：" << content;
+}
+
+// STATE 必须能报出运行状态，且 STOP 之后 running=0。
+TEST_F(TimelineFixture, SystemRecordStateReflectsRunning) {
+    int ret = -1;
+    Take(OpInputRecordSystem(handle, 2 /*STATE*/, nullptr, &ret));
+    EXPECT_EQ(0, ret) << "未启动时 STATE 应为 0";
+
+    const std::wstring started = Take(OpInputRecordSystem(handle, 0 /*START*/, nullptr, &ret));
+    ASSERT_EQ(1, ret) << started;
+
+    ret = -1;
+    const std::wstring state = Take(OpInputRecordSystem(handle, 2, nullptr, &ret));
+    EXPECT_EQ(1, ret) << "启动后 STATE 应为 1：" << state;
+    EXPECT_NE(std::wstring::npos, state.find(L"\"running\":1")) << state;
+
+    Take(OpInputRecordSystem(handle, 1 /*STOP*/, nullptr, &ret));
+    ret = -1;
+    Take(OpInputRecordSystem(handle, 2, nullptr, &ret));
+    EXPECT_EQ(0, ret) << "停止后 STATE 应为 0";
+}
+
+// 补点开关经 C API 往返一致（默认开）。
+TEST_F(TimelineFixture, PlaybackSmoothToggleRoundTrip) {
+    EXPECT_EQ(1, OpGetPlaybackSmooth(handle)) << "默认应开启补点";
+
+    int ret = 0;
+    OpSetPlaybackSmooth(handle, 0, &ret);
+    EXPECT_EQ(0, ret);
+    EXPECT_EQ(0, OpGetPlaybackSmooth(handle));
+
+    OpSetPlaybackSmooth(handle, 1, &ret);
+    EXPECT_EQ(1, ret);
+    EXPECT_EQ(1, OpGetPlaybackSmooth(handle));
+}
+
 TEST_F(TimelineFixture, PlaybackLoadMissingFileFails) {
     int ret = -1;
     const std::wstring json =
@@ -499,6 +577,141 @@ TEST_F(TimelineFixture, PlaybackLoadMissingFileFails) {
     EXPECT_EQ(0, ret) << "不存在的文件必须让 *ret = 0";
     EXPECT_NE(std::wstring::npos, json.find(L"\"ok\":0")) << json;
     EXPECT_NE(std::wstring::npos, json.find(L"error")) << "必须带 error 说明失败原因：" << json;
+}
+
+// 轨迹补点：录制两条相距很远的移动点（模拟低级钩子被消息队列合并后的稀疏采样），
+// LOAD 后 START 应当把移动段补密。判据取总线自报的"补点后条数" > "LOAD 条数"，
+// 并且补点开关能真的关掉它（关掉后两者相等）—— 一条断言同时钉住"补点发生"和
+// "开关可控"，避免出现"开关写了但没人读"的空壳。
+TEST_F(TimelineFixture, PlaybackDensifiesSparseTrajectory) {
+    const std::wstring path = RecordPath(L"pb_densify");
+    ::DeleteFileW(path.c_str());
+
+    int ret = 0;
+    OpInputRecord(handle, 0, path.c_str(), &ret);
+    ASSERT_EQ(1, ret);
+    OpMoveTo(handle, 10, 10);
+    ::Sleep(30);
+    OpMoveTo(handle, 610, 10); // 600px 的跨度：真人快速划动的典型情形
+    OpInputRecord(handle, 1, nullptr, &ret);
+    const int recorded = ret;
+    ASSERT_GE(recorded, 2);
+
+    // 换实例 LOAD，避免与录制用的实例共享状态
+    op_handle other = OpCreate();
+    ASSERT_NE(nullptr, other);
+    OpBindWindow(other, (intptr_t)window.hwnd, L"normal", L"windows", L"windows", 0);
+
+    ret = -1;
+    OpInputPlayback(other, 0 /*LOAD*/, path.c_str(), 1.0, 1, &ret);
+    ASSERT_EQ(recorded, ret);
+
+    auto &bus = op::input::InputEventBus::instance();
+
+    // 关闭补点：补点后条数应当与 LOAD 条数一致
+    bus.set_trajectory_smooth(false);
+    EXPECT_FALSE(bus.trajectory_smooth());
+    OpInputPlayback(other, 1 /*START*/, nullptr, 30.0, 1, &ret);
+    EXPECT_EQ(static_cast<long>(recorded), bus.playback_expanded_count())
+        << "关闭补点后不应增加事件条数";
+
+    // 打开补点：600px 的段按 6px 一段应补出几十条
+    bus.set_trajectory_smooth(true);
+    ASSERT_TRUE(bus.trajectory_smooth());
+    OpInputPlayback(other, 0 /*LOAD*/, path.c_str(), 1.0, 1, &ret);
+    ASSERT_EQ(recorded, ret);
+    OpInputPlayback(other, 1 /*START*/, nullptr, 30.0, 1, &ret);
+    EXPECT_GT(bus.playback_expanded_count(), static_cast<long>(recorded) + 10)
+        << "打开补点后应显著增加事件条数（实际 " << bus.playback_expanded_count() << " vs LOAD "
+        << recorded << "）";
+
+    bus.set_trajectory_smooth(true); // 复位，避免污染后续用例
+    OpInputPlayback(other, 3 /*FREE*/, nullptr, 1.0, 1, &ret);
+    OpUnBindWindow(other);
+    OpDestroy(other);
+}
+
+// 屏幕级回放：真人采集事件（带 sx/sy）的移动必须按**屏幕坐标**落位，
+// 而不是按客户区坐标落进当前绑定窗口。
+//
+// 为什么这条必须测：录制的是"用户在浏览器里点了某处"，回放时只绑了个别的窗口。
+// 如果仍按客户区坐标投递（老实现），光标会落到新窗口里同一个相对位置 ——
+// 看起来"放了但点在别处"，是这类工具最难查的缺陷之一。
+//
+// 判据：录一个屏幕坐标明显**在绑定窗口之外**的点（窗口左上角减 200px），
+// 回放后 GetCursorPos 必须落在原始屏幕坐标附近；老实现会把光标挪进窗口内。
+TEST_F(TimelineFixture, PlaybackExternalUsesScreenCoordinates) {
+    // 直接测 replay_on_instance 的坐标语义。先用一次真实录制让总线注册到
+    // 本实例的后端（与 PlaybackDensifiesSparseTrajectory 同路径），
+    // 再把光标归零、单独重放一条 external 事件。
+    const std::wstring path = RecordPath(L"pb_screen");
+    ::DeleteFileW(path.c_str());
+
+    int ret = 0;
+    OpInputRecord(handle, 0, path.c_str(), &ret);
+    ASSERT_EQ(1, ret);
+    OpMoveTo(handle, 10, 10);
+    OpInputRecord(handle, 1, nullptr, &ret);
+    ASSERT_GE(ret, 1);
+
+    // InputRecord 的 InstanceScope 是 RAII，返回后线程 id 已还原为 -1；
+    // 但总线记得"最近注册的实例"就是刚才那次 InputRecord 的 m_context->id。
+    // 取它而不是 -1：-1 的语义是"最近注册"，跨用例会被污染。
+
+    auto &bus = op::input::InputEventBus::instance();
+    const long owner = bus.last_registered_instance();
+    ASSERT_GE(owner, 0) << "应能从总线取到最近注册的实例 id";
+    RECT wr{};
+    ASSERT_NE(0, ::GetWindowRect(window.hwnd, &wr));
+    // 绑定窗口左侧 200px 处：屏幕坐标、且明确不在客户区内。
+    int target_x = wr.left - 200;
+    int target_y = (wr.top + wr.bottom) / 2;
+    if (target_x < 10) // 窗口贴着屏幕左边：改到右侧外面
+        target_x = wr.right + 200;
+
+    op::input::InputEvent ev;
+    ev.t = 0.0;
+    ev.type = op::input::InputEventType::MouseMove;
+    ev.x = 10; // 客户区坐标故意给个"窗口内"的值：老实现会落到这里
+    ev.y = 10;
+    ev.sx = target_x;
+    ev.sy = target_y;
+    ASSERT_TRUE(ev.external()) << "带 sx/sy 的事件必须被判定为 external";
+
+    // 先把光标放到别处，确保断言不是"本来就在那儿"。
+    ::SetCursorPos(0, 0);
+
+    const long resolved = bus.replay_on_instance(owner, ev);
+    ASSERT_GE(resolved, 0) << "应有可用输入后端";
+
+    POINT p{};
+    ASSERT_NE(0, ::GetCursorPos(&p));
+    EXPECT_LE(abs(p.x - target_x), 2) << "屏幕坐标回放应落在 (" << target_x << "," << target_y << ")，实际 ("
+                                      << p.x << "," << p.y << ")";
+    EXPECT_LE(abs(p.y - target_y), 2) << "实际 (" << p.x << "," << p.y << ")";
+
+    // 反向对照：同一事件把 sx/sy 清零后必须走**客户区**语义 ——
+    // 这条不是"重复断言"，而是钉住"屏幕路径与客户区路径确实是两条"。
+    // 注意：fixture 绑定的是 IN_WINDOWS 模式（post 消息，不动系统光标），
+    // 所以这里断言的是**回放返回成功、且事件仍被投递**，而不是光标屏幕位置 ——
+    // 在 windows 模式下用 GetCursorPos 判会恒为 0，那属于客户端语义的
+    // 正确行为，不是缺陷。
+    ev.sx = 0;
+    ev.sy = 0;
+    ASSERT_FALSE(ev.external());
+    const long resolved_client = bus.replay_on_instance(owner, ev);
+    EXPECT_EQ(owner, resolved_client) << "无屏幕语义时仍应投给同一实例（走 WinMouse::MoveTo）";
+
+    // 再验一次屏幕路径确实改变了系统光标（IN_WINDOWS 下客户区路径做不到这点），
+    // 用它把两条通路的差异钉死。
+    ::SetCursorPos(0, 0);
+    ev.sx = target_x;
+    ev.sy = target_y;
+    ASSERT_TRUE(ev.external());
+    EXPECT_EQ(owner, bus.replay_on_instance(owner, ev));
+    POINT r{};
+    ASSERT_NE(0, ::GetCursorPos(&r));
+    EXPECT_LE(abs(r.x - target_x), 2) << "再次确认屏幕路径落位正确，实际 x=" << r.x;
 }
 
 // START 的时间轴缩放：两条事件间隔 120ms，speed=10 时应在 ~12ms 内放完。

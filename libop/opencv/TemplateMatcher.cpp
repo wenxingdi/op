@@ -435,6 +435,12 @@ const opcv::ImageHandle *prepareGraySearchSource(
 // gray 模式前导的组合封装：把「搜索源 / ROI / 原点」三件套打包，调用方只需
 // 判断 ok()。此前四个匹配入口各自手写一遍 search_source/search_region/gray_source/
 // origin_x/origin_y 五个局部变量 + if(gray) + nullptr 检查，删一个变量漏一次修正。
+//
+// ⚠ 生命周期约束：gray 模式下 init() 把 source 指向**本对象的 gray_source**，
+//   而 createMatView(source) 返回的 cv::Mat 只是叠在 gray_source.bytes 上的
+//   非拥有视图（不拷贝）。因此 GraySearch 实例必须活得比从它派生出的每个
+//   cv::Mat / roi 都久 —— 现在四个调用点都是函数级局部变量，满足；但若将来
+//   有人把它挪进 helper、缩小作用域或改成按值返回，灰路径会静默变成悬垂读取。
 struct GraySearch {
     const opcv::ImageHandle *source = nullptr;
     opcv::Region region;

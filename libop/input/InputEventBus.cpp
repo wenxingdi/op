@@ -21,6 +21,7 @@
 #include <Windows.h>
 
 #include "InputEventBus.h"
+#include "TrajectoryResample.h"
 #include "mouse/WinMouse.h"
 #include "keyboard/KeyboardBackend.h"
 
@@ -338,12 +339,60 @@ bool load_events(const std::wstring &path, std::vector<InputEvent> &out, std::ws
 // 移动只能在 DxMouse 上发。回放这里用 WIN 后端对象是**有意**的：DX/GL 注入需要
 // 目标进程里的载入器，而录制文件跨进程通用；用 WIN 语义回放至少能保证 IN_NORMAL
 // 与 IN_WINDOWS 两种模式正确。DX 模式下的回放支持见五模块总结报告的"未做"一节。
+//
+// 屏幕级回放（external 事件）：真人录制时鼠标可能落在**任意窗口**，
+// 行里的 x/y 是"操作发生那一刻的客户区坐标"，绑回哪个窗口由 hwnd_fg 决定。
+// 直接按客户区投递会落到当前绑定窗口里 —— 录的是浏览器、放的时候绑的是记事本，
+// 光标就会跑到记事本里的同一个相对位置，完全是另一个地方。
+//
+// 所以 external 事件走**屏幕坐标**：录制侧已经存了 sx/sy（绝对屏幕像素），
+// 这里用 SPI 语义投递（SetCursorPos + MOUSEEVENTF_ABSOLUTE），与当前绑定
+// 窗口无关，跨窗口/跨绑定都能落回原地。按键/滚轮同理——它们作用于"光标所在处
+// 或前台窗口"，不需要坐标。
+static bool post_screen_position(int sx, int sy) {
+    const int vx = ::GetSystemMetrics(SM_XVIRTUALSCREEN);
+    const int vy = ::GetSystemMetrics(SM_YVIRTUALSCREEN);
+    const int vw = ::GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    const int vh = ::GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    if (vw <= 0 || vh <= 0)
+        return false;
+    // 多显示器时虚拟桌面原点可能是负的（左侧/上方副屏），必须先减原点再归一化，
+    // 否则副屏上的坐标会被夹到主屏边缘。
+    int nx = sx - vx;
+    int ny = sy - vy;
+    if (nx < 0)
+        nx = 0;
+    if (ny < 0)
+        ny = 0;
+    if (nx > vw - 1)
+        nx = vw - 1;
+    if (ny > vh - 1)
+        ny = vh - 1;
+    const LONG ax = static_cast<LONG>((static_cast<long long>(nx) * 65535) / (vw - 1));
+    const LONG ay = static_cast<LONG>((static_cast<long long>(ny) * 65535) / (vh - 1));
+    INPUT in{};
+    in.type = INPUT_MOUSE;
+    in.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+    in.mi.dx = ax;
+    in.mi.dy = ay;
+    ::SendInput(1, &in, sizeof(INPUT));
+    // SendInput 之外再 SetCursorPos 一次：UIPI/前台限制下 SendInput 可能被降级，
+    // SetCursorPos 仍能落位（失败也不报错，交给上层判 ret）。
+    ::SetCursorPos(sx, sy);
+    return true;
+}
+
 long replay_with_backends(WinMouse *mouse, KeyboardBackend *keyboard, const InputEvent &ev) {
     if (!mouse || !keyboard)
         return 0;
 
+    // external = 真人采集事件，具备屏幕语义：移动走绝对屏幕坐标。
+    const bool screen_semantic = ev.external();
+
     switch (ev.type) {
     case InputEventType::MouseMove:
+        if (screen_semantic)
+            return post_screen_position(static_cast<int>(ev.sx), static_cast<int>(ev.sy)) ? 1 : 0;
         return mouse->MoveTo(static_cast<int>(ev.x), static_cast<int>(ev.y));
     case InputEventType::MouseWheel:
         if (ev.flags == MOUSEEVENTF_HWHEEL)
@@ -443,6 +492,8 @@ struct InputEventBus::Impl {
     std::atomic<bool> playback_stop_request{false};
     std::atomic<bool> playback_running{false};
     std::atomic<long> playback_counter{0}; // 已重放条数（跨 loop 累计），诊断用
+    std::atomic<bool> trajectory_smooth{true}; // 回放前补点（见 TrajectoryResample.h）
+    std::atomic<long> playback_expanded{0};    // 补点后实际放出的条数
 
     // 主从
     mutable std::mutex sync_mutex;
@@ -731,6 +782,18 @@ long InputEventBus::playback_loaded_count() const {
     return static_cast<long>(impl_->playback_events.size());
 }
 
+void InputEventBus::set_trajectory_smooth(bool on) {
+    impl_->trajectory_smooth.store(on, std::memory_order_relaxed);
+}
+
+bool InputEventBus::trajectory_smooth() const {
+    return impl_->trajectory_smooth.load(std::memory_order_relaxed);
+}
+
+long InputEventBus::playback_expanded_count() const {
+    return impl_->playback_expanded.load(std::memory_order_relaxed);
+}
+
 bool InputEventBus::playback_running() const {
     return impl_->playback_running.load(std::memory_order_acquire);
 }
@@ -773,6 +836,23 @@ long InputEventBus::playback_run(double speed, long loop_count, long owner_id, l
     if (!(speed > 0.0))
         speed = 1.0;
     const long loops = loop_count <= 0 ? 1 : loop_count;
+
+    // 轨迹补点：录制侧是稀疏采样（低级钩子受消息队列合并，快速划动相邻点能差
+    // 几十像素），逐点放出就是折线。这里在放之前把移动段补密，让轨迹成为连续
+    // 曲线。补点在**时间轴之前**做，所以 t 已经是补好的，下面的等差/等比排序
+    // 与 Stop 判据完全不用改。
+    if (impl_->trajectory_smooth.load(std::memory_order_relaxed)) {
+        ResampleOptions ropt;
+        std::vector<InputEvent> dense = resample_trajectory(events, ropt);
+        if (!dense.empty()) {
+            events.swap(dense);
+            impl_->playback_expanded.store(static_cast<long>(events.size()),
+                                           std::memory_order_relaxed);
+        }
+    } else {
+        impl_->playback_expanded.store(static_cast<long>(events.size()),
+                                       std::memory_order_relaxed);
+    }
 
     // ⚠ 这里**不能**清零 playback_stop_request。
     // 2026-11-22 实测踩到：START 与 STOP 抢跑（STOP 已落地、START 才进到这里）时，
@@ -1004,8 +1084,12 @@ void InputEventBus::register_backends(long instance_id, WinMouse *mouse, Keyboar
     impl_->last_registered = instance_id;
 }
 
-void InputEventBus::unregister_backends(long instance_id) {
+long InputEventBus::last_registered_instance() const {
     std::lock_guard<std::mutex> lk(impl_->backend_mutex);
+    return impl_->last_registered;
+}
+
+void InputEventBus::unregister_backends(long instance_id) {    std::lock_guard<std::mutex> lk(impl_->backend_mutex);
     impl_->backends.erase(instance_id);
     if (impl_->last_registered == instance_id)
         impl_->last_registered = -1;

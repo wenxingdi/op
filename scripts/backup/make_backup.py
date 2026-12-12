@@ -6,7 +6,8 @@ make_backup.py — OP Master / OPTool 稳定版本全量备份
   backup/<YYYY-MM-DD_stable>/
     op-repo.bundle          op 仓库全量历史（含全部分支/tag，git bundle 格式）
     optool-repo.bundle      OPTool 仓库全量历史（无 remote，备份尤其重要）
-    op-bin-x64/             op 发布件（op_x64.dll / op_c_api_x64.dll / ORT / tools / op_test.exe）
+    op-bin-x64/             master 分支发布件（op_x64.dll / op_c_api_x64.dll / ORT / tools / op_test.exe）
+    onedll-bin/             onedll 分支交付件（单 DLL + op_x64.dll，当前线上部署形态）
     OPTestTool-Release/     OPTestTool 运行目录（exe+dll+config+Dll/，排除 captures 截图产物）
     WordDictTool-Release/   WordDictTool 运行目录（同上）
     manifest.json           全量文件清单（sha1/大小/来源路径/仓库 commit+tag）
@@ -23,15 +24,17 @@ from pathlib import Path
 OP_REPO = Path(r"D:\AutoPro\op-master\op")
 OPTOOL_REPO = Path(r"D:\AutoPro\OPTool")
 OP_BIN_X64 = OP_REPO / "bin" / "x64"
+# onedll 分支是独立 worktree，其交付件不在 op/bin/x64 里；线上部署的是这一份
+ONEDLL_REPO = Path(r"D:\AutoPro\op-master\onedll")
+ONEDLL_BIN = ONEDLL_REPO / "build" / "nmake-x64-Release" / "libop"
+ONEDLL_RELEASE = ONEDLL_REPO / "release-2026-12-10"
 OPTESTTOOL_REL = OPTOOL_REPO / "OPTestTool" / "bin" / "Release" / "net10.0-windows7.0"
 WORDDICTTOOL_REL = OPTOOL_REPO / "WordDictTool" / "bin" / "Release" / "net10.0-windows7.0"
+TAG = "v2026.10.16-stable-2"
 
 # 运行目录快照：顶层白名单后缀 + 必带子目录；其余（captures/logs/临时产物）排除
 RUN_KEEP_SUFFIX = {".exe", ".dll", ".json", ".config", ".pdb"}
 RUN_KEEP_DIRS = {"Dll"}
-# 排除同步脚本留下的旧件副本（*.orig）：不是运行件，混进快照只会白白撑大 Release 附件
-# （10-14 实测三份 op_c_api_x64.dll.orig 合计约 27MB，纯冗余）。
-RUN_EXCLUDE_SUFFIX = {".orig"}
 
 
 def sha1(p: Path) -> str:
@@ -49,29 +52,47 @@ def git(repo: Path, *args) -> str:
     return r.stdout.strip()
 
 
-def detect_tag(repo: Path) -> str | None:
-    """HEAD 指向的 tag，优先 *-stable。
-
-    这里原本是一个手工维护的 TAG 常量；09-23 之后忘记更新，导致 09-28 / 09-29
-    两份备份文档都把 tag 写成了 v2026.09.23-stable —— 照着「恢复方法」执行会
-    checkout 到 09-23 的代码。改为按仓库自动探测，杜绝漂移。
-    """
-    tags = git(repo, "tag", "--points-at", "HEAD").split()
-    if not tags:
-        return None
-    stable = [t for t in tags if t.endswith("-stable")]
-    return (stable or tags)[0]
-
-
 def repo_info(repo: Path) -> dict:
     return {
         "path": str(repo),
         "commit": git(repo, "rev-parse", "HEAD"),
         "branch": git(repo, "rev-parse", "--abbrev-ref", "HEAD"),
-        "tag": detect_tag(repo),
+        "tag": TAG if TAG in git(repo, "tag", "--points-at", "HEAD").split() else None,
         "describe": git(repo, "describe", "--tags", "--always"),
         "subject": git(repo, "log", "-1", "--format=%s"),
     }
+
+
+# 三条变体分支与 master 平行推进，构建产物互不通用；逐一记录锚点避免恢复时张冠李戴
+BRANCH_REFS = {
+    "master": "master",
+    "perf": "perf/2026-12-ocr-image",
+    "min": "size/2026-12",
+    "onedll": "onedll/2026-12",
+}
+
+# 每个分支对应的 worktree 目录名（与分支名不同名，不能靠字符串拼接）
+WORKTREES = {
+    "master": "op",
+    "perf": "op-perf",
+    "min": "op-min",
+    "onedll": "onedll",
+}
+
+
+def branch_refs() -> dict:
+    out = {}
+    for key, ref in BRANCH_REFS.items():
+        try:
+            out[key] = {
+                "ref": ref,
+                "commit": git(OP_REPO, "rev-parse", ref),
+                "subject": git(OP_REPO, "log", "-1", "--format=%s", ref),
+                "worktree": str(OP_REPO.parent / WORKTREES[key]),
+            }
+        except Exception as exc:  # 分支未拉取时不应中断整个备份
+            out[key] = {"ref": ref, "error": str(exc)}
+    return out
 
 
 def copy_snapshot(src: Path, dst: Path, keep_dirs=None) -> list:
@@ -89,7 +110,7 @@ def copy_snapshot(src: Path, dst: Path, keep_dirs=None) -> list:
             entries.append(target)
         elif item.is_dir() and item.name in keep_dirs:
             for f in sorted(item.rglob("*")):
-                if f.is_file() and f.suffix.lower() not in RUN_EXCLUDE_SUFFIX:
+                if f.is_file():
                     target = dst / item.name / f.relative_to(item)
                     target.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(f, target)
@@ -115,16 +136,17 @@ def make_backup(root: Path) -> Path:
     dst.mkdir(parents=True)
 
     print(f"== 备份目录: {dst}")
-    repos = {"op": repo_info(OP_REPO), "optool": repo_info(OPTOOL_REPO)}
     manifest = {
         "created_at": time.strftime("%Y-%m-%d %H:%M:%S %z"),
-        "tag": repos["op"]["tag"] or "",
-        "repos": repos,
+        "tag": TAG,
+        "repos": {"op": repo_info(OP_REPO), "optool": repo_info(OPTOOL_REPO)},
         "sources": {
             "op_bin_x64": str(OP_BIN_X64),
+            "onedll_bin": str(ONEDLL_RELEASE),
             "optesttool_release": str(OPTESTTOOL_REL),
             "worddicttool_release": str(WORDDICTTOOL_REL),
         },
+        "branch_refs": branch_refs(),
         "files": [],
     }
 
@@ -141,6 +163,7 @@ def make_backup(root: Path) -> Path:
     # 2) 发布件/运行目录快照
     snapshots = [
         ("op-bin-x64", OP_BIN_X64, None),
+        ("onedll-bin", ONEDLL_RELEASE, None),
         ("OPTestTool-Release", OPTESTTOOL_REL, RUN_KEEP_DIRS),
         ("WordDictTool-Release", WORDDICTTOOL_REL, RUN_KEEP_DIRS),
     ]
@@ -152,38 +175,15 @@ def make_backup(root: Path) -> Path:
 
     (dst / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     write_readme(dst, manifest)
-
-    # runtime-snapshot.zip：Release 上传要用的单一运行件附件。
-    # 此前没有脚本负责生成（09-28 那份是手工打的），导致 release_assets.py 缺附件。
-    zip_path = dst / "runtime-snapshot.zip"
-    import zipfile
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
-        for e in manifest["files"]:
-            rel = e["path"]
-            # bundle 已是独立附件（且一个就 124MB），不打进运行件快照里重复翻倍
-            if rel.endswith("-repo.bundle"):
-                continue
-            p = dst / rel
-            if p.is_file():
-                z.write(p, rel)
-        z.write(dst / "manifest.json", "manifest.json")
-        z.write(dst / "恢复说明.md", "恢复说明.md")
-    manifest["files"].append({"path": zip_path.name, "size": zip_path.stat().st_size, "sha1": sha1(zip_path)})
-    (dst / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"  {zip_path.name}: {zip_path.stat().st_size:,} bytes")
-
     print(f"== 完成，共 {len(manifest['files'])} 项，manifest.json 已生成")
     return dst
 
 
 def write_readme(dst: Path, manifest: dict) -> None:
     op, ot = manifest["repos"]["op"], manifest["repos"]["optool"]
-    # 两仓库 tag 未必同名（OPTool 常停在 predev）→ 各自如实呈现，不再写死同一个
-    op_tag = op["tag"] or op["describe"]
-    ot_tag = ot["tag"] or ot["describe"]
     (dst / "恢复说明.md").write_text(f"""# 稳定版本备份（{manifest['created_at']}）
 
-Tag 锚点：op = `{op_tag}`；OPTool = `{ot_tag}`
+Tag：`{TAG}`（两仓库同名 tag 均指向本备份点）
 
 ## 版本锚点
 
@@ -195,10 +195,22 @@ Tag 锚点：op = `{op_tag}`；OPTool = `{ot_tag}`
 op HEAD 提交：{op['subject']}
 OPTool HEAD 提交：{ot['subject']}
 
+## 分支锚点（4 条分支平行推进，产物互不通用）
+
+| 键 | 分支 | commit | 提交说明 |
+|---|---|---|---|
+""" + "\n".join(
+        f"| {k} | `{v.get('ref','')}` | `{v.get('commit','?')[:12]}` | {v.get('subject','')} |"
+        for k, v in manifest.get("branch_refs", {}).items()
+    ) + f"""
+
+`onedll-bin/` 对应 **onedll** 行；`op-bin-x64/` 对应 **master** 行。
+
 ## 内容物
 
 - `op-repo.bundle` / `optool-repo.bundle` — git bundle（含全部历史/分支/tag）。OPTool 仓库无 remote，此文件是**唯一**的完整历史备份。
-- `op-bin-x64/` — op 发布件（构建产物，不入 git）。
+- `op-bin-x64/` — **master 分支**发布件（构建产物，不入 git）。
+- `onedll-bin/` — **onedll 分支**交付件（单 DLL 形态，线上部署的就是这一份）。与 `op-bin-x64/` 的 DLL **互不通用**：两者来自平行分支，API 集合不同。
 - `OPTestTool-Release/` / `WordDictTool-Release/` — 工具运行目录快照（含 Dll/ 内 op_c_api_x64.dll）。
 
 ## 恢复方法
@@ -206,9 +218,9 @@ OPTool HEAD 提交：{ot['subject']}
 **1. 回滚源码**（在仓库原位置或新目录）：
 ```
 git clone <本目录>\\op-repo.bundle op-restored
-cd op-restored && git checkout {op_tag}
+cd op-restored && git checkout {TAG}
 ```
-或在原仓库直接：`git fetch <本目录>\\op-repo.bundle --all && git reset --hard {op_tag}`
+或在原仓库直接：`git fetch <本目录>\\op-repo.bundle --all && git reset --hard {TAG}`
 
 **2. 回滚运行目录**：用备份的 `OPTestTool-Release/` 等整目录覆盖现网对应目录
 （先确认 OPTestTool.exe / WordDictTool.exe 未运行，否则 DLL 被锁）。

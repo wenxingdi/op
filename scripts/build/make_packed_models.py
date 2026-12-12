@@ -21,9 +21,11 @@
 用法：
   python scripts/build/make_packed_models.py
   python scripts/build/make_packed_models.py --src DIR --dst DIR
+  python scripts/build/make_packed_models.py --check          # 只校验已存在的产物
 """
 import argparse
 import ctypes
+import hashlib
 import os
 import shutil
 import struct
@@ -47,7 +49,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 DEFAULT_SRC = os.path.join(ROOT, "build", "_deps", "ocr_models")
 DEFAULT_DST = os.path.join(ROOT, "build", "_deps", "ocr_models_packed")
 
-# 名字必须与 libop/CMakeLists.txt 里 OCR_MODEL_* 的拼法一致
+# 名字必须与 libop/CMakeLists.txt 里 OCR_MODEL_* 的拼法逐字一致。
+# 少一个都不行：这里就是"资源段到底有没有把模型全带上"的唯一清单。
 MODELS = [
     "PP-OCRv6_small_det.onnx",
     "PP-OCRv6_small_rec.onnx",
@@ -56,19 +59,21 @@ MODELS = [
 ]
 
 
-def _workspace():
-    a = wintypes.ULONG()
-    b = wintypes.ULONG()
+def _workspaces():
+    """分别取【压缩】与【解压】的 workspace 尺寸——两者不通用，不能混着用。"""
+    comp = wintypes.ULONG()
+    decomp = wintypes.ULONG()
     rc = _ntdll.RtlGetCompressionWorkSpaceSize(
-        FORMAT_XPRESS_HUFF, ctypes.byref(a), ctypes.byref(b))
+        FORMAT_XPRESS_HUFF, ctypes.byref(comp), ctypes.byref(decomp))
     if rc != 0:
         raise OSError("RtlGetCompressionWorkSpaceSize rc=%d" % rc)
-    return a.value, b.value
+    return comp.value, decomp.value
 
 
-def compress(raw: bytes, ws_size: int) -> bytes:
-    ws = ctypes.create_string_buffer(ws_size)
-    out = ctypes.create_string_buffer(len(raw) + 4096)
+def compress(raw: bytes, comp_ws: int) -> bytes:
+    # 输出缓冲留足余量：XPRESS-HUFF 最坏情况略大于输入，再加 8 字节头余量。
+    ws = ctypes.create_string_buffer(comp_ws)
+    out = ctypes.create_string_buffer(len(raw) + len(raw) // 4 + 65536)
     got = wintypes.ULONG()
     rc = _ntdll.RtlCompressBuffer(FORMAT_XPRESS_HUFF, raw, len(raw), out, len(out),
                                   4096, ctypes.byref(got), ws)
@@ -77,72 +82,127 @@ def compress(raw: bytes, ws_size: int) -> bytes:
     return out.raw[:got.value]
 
 
-def decompress(blob: bytes, ws_size: int) -> bytes:
-    """与 C++ 侧 MaybeDecompress 等价的 Python 实现（用于自检）。"""
-    if len(blob) < 16 or blob[:4] != MAGIC:
+def decompress(blob: bytes, decomp_ws: int) -> bytes:
+    """与加载侧 MaybeDecompress 等价；非魔数原样返回（passthrough 情形）。"""
+    if len(blob) < 8 or blob[:4] != MAGIC:
         return blob
     (expected,) = struct.unpack("<I", blob[4:8])
+    if expected == 0:
+        raise OSError("header length == 0（产物损坏）")
+    # 独立 workspace：不复用压缩那一份，也不复用压缩输出缓冲。
+    ws = ctypes.create_string_buffer(decomp_ws)
     out = ctypes.create_string_buffer(expected)
     got = wintypes.ULONG()
-    ws = ctypes.create_string_buffer(ws_size)
     rc = _ntdll.RtlDecompressBufferEx(FORMAT_XPRESS_HUFF, out, expected,
                                       blob[8:], len(blob) - 8, ctypes.byref(got), ws)
     if rc != 0:
         raise OSError("RtlDecompressBufferEx rc=%d" % rc)
     if got.value != expected:
-        raise OSError("length mismatch: header %d, decoded %d" % (expected, got.value))
+        raise OSError("长度不符: 头部 %d, 实际解出 %d" % (expected, got.value))
     return out.raw[:got.value]
 
 
-def pack(raw: bytes, ws_size: int) -> bytes:
-    body = compress(raw, ws_size)
+def pack(raw: bytes, comp_ws: int) -> bytes:
+    body = compress(raw, comp_ws)
     if len(body) + 8 >= len(raw):
-        return raw  # 压不动就原样放，加载侧按魔数分流
+        return raw  # 压不动就原样放；加载侧按魔数分流
     return MAGIC + struct.pack("<I", len(raw)) + body
+
+
+def sha1(data: bytes) -> str:
+    return hashlib.sha1(data).hexdigest()
+
+
+def verify_one(name: str, raw: bytes, blob: bytes, decomp_ws: int) -> None:
+    """解压回来必须与原始字节**逐字节**相同，否则立即失败（宁可不交付也不能损坏模型）。"""
+    back = decompress(blob, decomp_ws)
+    if len(back) != len(raw):
+        raise SystemExit("自检失败[%s]: 长度 %d != %d" % (name, len(back), len(raw)))
+    if back != raw:
+        for i, (a, b) in enumerate(zip(back, raw)):
+            if a != b:
+                raise SystemExit("自检失败[%s]: 首个差异在偏移 %d (0x%02X != 0x%02X)"
+                                 % (name, i, a, b))
+        raise SystemExit("自检失败[%s]: 尾部不一致" % name)
+    if sha1(back) != sha1(raw):
+        raise SystemExit("自检失败[%s]: SHA1 不一致" % name)
+
+
+def do_pack(args) -> int:
+    if not os.path.isdir(args.src):
+        print("源目录不存在: %s" % args.src, file=sys.stderr)
+        return 2
+
+    # 先整体检查缺件再动手：不能产出"少一个模型"的半成品目录。
+    missing = [n for n in MODELS if not os.path.isfile(os.path.join(args.src, n))]
+    if missing:
+        print("缺少必需的模型文件（%d 个），拒绝生成 packed 目录：" % len(missing), file=sys.stderr)
+        for n in missing:
+            print("  缺失: %s" % os.path.join(args.src, n), file=sys.stderr)
+        return 3
+
+    os.makedirs(args.dst, exist_ok=True)
+    comp_ws, decomp_ws = _workspaces()
+
+    raw_total = packed_total = 0
+    print("%-38s %10s %10s %7s  %s" % ("file", "raw", "packed", "ratio", "sha1(raw)"))
+    for name in MODELS:
+        src = os.path.join(args.src, name)
+        raw = open(src, "rb").read()
+        blob = pack(raw, comp_ws)
+        verify_one(name, raw, blob, decomp_ws)
+
+        dst = os.path.join(args.dst, name)
+        with open(dst, "wb") as fh:
+            fh.write(blob)
+        # 落盘后再验一遍（防写截断）：读回来解压，仍须与原文件逐字节相同
+        on_disk = open(dst, "rb").read()
+        if on_disk != blob:
+            raise SystemExit("写盘不一致: %s" % dst)
+        verify_one(name + "(on-disk)", raw, on_disk, decomp_ws)
+
+        raw_total += len(raw)
+        packed_total += len(blob)
+        tag = "XPHU" if blob[:4] == MAGIC else "原样"
+        print("%-38s %10d %10d %6.1f%%  %s  [%s]"
+              % (name, len(raw), len(blob), len(blob) * 100.0 / len(raw),
+                 sha1(raw)[:16], tag))
+
+    print("\n合计 %d -> %d B (%5.1f%%，节省 %d B = %.2f MB)"
+          % (raw_total, packed_total, packed_total * 100.0 / raw_total,
+             raw_total - packed_total, (raw_total - packed_total) / 1048576.0))
+    return 0
+
+
+def do_check(args) -> int:
+    """只校验已生成的产物（不写盘），供 CI / 构建期自查。"""
+    comp_ws, decomp_ws = _workspaces()
+    del comp_ws
+    bad = 0
+    for name in MODELS:
+        src = os.path.join(args.src, name)
+        dst = os.path.join(args.dst, name)
+        if not (os.path.isfile(src) and os.path.isfile(dst)):
+            print("缺失: %s 或 %s" % (src, dst), file=sys.stderr)
+            bad += 1
+            continue
+        raw = open(src, "rb").read()
+        blob = open(dst, "rb").read()
+        try:
+            verify_one(name, raw, blob, decomp_ws)
+        except SystemExit as exc:
+            print(str(exc), file=sys.stderr)
+            bad += 1
+    return 1 if bad else 0
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", default=DEFAULT_SRC)
     ap.add_argument("--dst", default=DEFAULT_DST)
+    ap.add_argument("--check", action="store_true", help="只校验已有产物，不写盘")
     args = ap.parse_args()
-
-    if not os.path.isdir(args.src):
-        print("源目录不存在: %s" % args.src, file=sys.stderr)
-        return 2
-    os.makedirs(args.dst, exist_ok=True)
-    ws_size, _ = _workspace()
-
-    raw_total = packed_total = 0
-    for name in MODELS:
-        src = os.path.join(args.src, name)
-        if not os.path.exists(src):
-            print("跳过（缺失）: %s" % name)
-            continue
-        raw = open(src, "rb").read()
-        blob = pack(raw, ws_size)
-        # 自检：解压回来必须逐字节相同，不通过就直接失败（宁可不交付也不能损坏模型）
-        if decompress(blob, ws_size) != raw:
-            raise SystemExit("SELF-CHECK FAILED: %s 解压结果与原文件不一致" % name)
-        open(os.path.join(args.dst, name), "wb").write(blob)
-        raw_total += len(raw)
-        packed_total += len(blob)
-        tag = "XPHU" if blob[:4] == MAGIC else "原样"
-        print("%-36s %8.2f -> %8.2f MB (%5.1f%%) [%s]"
-              % (name, len(raw) / 1048576, len(blob) / 1048576,
-                 len(blob) * 100.0 / len(raw), tag))
-
-    # 附属文件（不进资源段，只是让模型目录自洽）
-    for extra in ("inference.yml",):
-        p = os.path.join(args.src, extra)
-        if os.path.exists(p):
-            shutil.copy2(p, os.path.join(args.dst, extra))
-
-    if raw_total:
-        print("\n合计 %8.2f -> %8.2f MB (%5.1f%%)，节省 %.2f MB"
-              % (raw_total / 1048576, packed_total / 1048576,
-                 packed_total * 100.0 / raw_total, (raw_total - packed_total) / 1048576))
-    return 0
+    return do_check(args) if args.check else do_pack(args)
 
 
 if __name__ == "__main__":

@@ -168,6 +168,8 @@ set(OP_TEST_SOURCES
   "wgc_test.cpp"
   "ocr_test.cpp"
   "ocr_ex2_test.cpp"
+  # 点阵 OCR 精确匹配位打包（2026-12-12）：_bin_ocr 快路径的等价性与回落/缓存失效
+  "ocr_bitpack_test.cpp"
   # P1 FindStr 增强 + P3 OCR 耗时自省（2026-11-21）：多目标/正则/模糊匹配，
   # 字符级精确范围，以及 det/cls/rec 分项计时。
   "find_str_batch_test.cpp"
@@ -227,6 +229,9 @@ set(OP_TEST_SOURCES
   # 全部走 C API 导出层 + 自建测试窗口（windows 绑定），不产生全局鼠标移动。
   # x86 下该模块不编，测试同步摘掉。
   ${_op_timeline_tests}
+  # 系统级输入采集（真人操作录制，2026-12-10 第八批）
+  "system_input_recorder_test.cpp"
+  "trajectory_resample_test.cpp"
   # P2 第二十二批（2026-10-15）：内存三件套 + 模块列表，全部走本进程闭环。
   "memory_ext_test.cpp"
   # 批次 E（2026-12-10）：内存类型化搜索（FindInt/Float/Double/String）+ 进程管理侧
@@ -325,6 +330,10 @@ set(OP_TEST_SOURCES
   # 而这两个 .cpp 被直接编进本目标（op_com 只导出 op.def 里的符号），
   # 所以总线实现也必须编进来，否则 LNK2019。x86 关掉时间轴时同样摘掉。
   ${_op_timeline_bus_sources}
+  # 系统级输入采集器（2026-12-10 第八批）：与上面同理，直接编进测试目标，
+  # 这样测试可以不经 DLL 调用 start/stop 与事件转换逻辑。
+  "../libop/input/SystemInputRecorder.cpp"
+  "../libop/input/TrajectoryResample.cpp"
   # InputEvent.cpp 的 JSONL 解析走 json/JsonValue（录制文件可能被人工编辑，容忍空格/
   # 字段顺序比手写解析更实际），所以 JsonValue.cpp 也要编进来。
   "../libop/json/JsonValue.cpp"
@@ -335,6 +344,10 @@ set(OP_TEST_SOURCES
   # 交换链格式白名单是纯函数（GetImageBufferFormat / CopyImageData），但 op_com 是 SHARED
   # 且只导出 op.def 里的符号，测试链接不到 -> 与 OpenCv 测试同一做法：直接编入本目标。
   "../libop/hook/DxCaptureCommon.cpp"
+  # 点阵 OCR 精确匹配位打包（2026-12-12）：ocr_bitpack_test.cpp 直接构造
+  # ImageSearchAlgorithms 并调其 bin_ocr / 私有 _colbits，这些都不是 op.def 导出符号。
+  # 本文件只依赖 base/Utils.h（其中的 setlog 调用已被注释掉），不引入额外链接依赖。
+  "../libop/image/ImageSearchAlgorithms.cpp"
   "${OP_COM_I_C}"
 )
 set_source_files_properties("${OP_COM_I_C}" PROPERTIES GENERATED TRUE)

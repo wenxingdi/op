@@ -499,6 +499,12 @@ def _bind(dll: ctypes.WinDLL) -> ctypes.WinDLL:
         ("OpInputBusIdentity", c_void_p, [op_handle]),
         ("OpInputRecord", c_wchar_p, [op_handle, c_int, c_wchar_p, ctypes.POINTER(c_int)]),
         ("OpInputRecordGetPath", c_wchar_p, [op_handle]),
+
+        ("OpInputRecordSystem", c_wchar_p, [op_handle, c_int, c_wchar_p, ctypes.POINTER(c_int)]),
+        ("OpInputRecordSystemEx", c_wchar_p,
+         [op_handle, c_int, c_wchar_p, c_wchar_p, ctypes.POINTER(c_int)]),
+        ("OpSetPlaybackSmooth", c_int, [op_handle, c_int, ctypes.POINTER(c_int)]),
+        ("OpGetPlaybackSmooth", c_int, [op_handle]),
         ("OpInputPlayback", c_wchar_p,
          [op_handle, c_int, c_wchar_p, c_double, c_int, ctypes.POINTER(c_int)]),
         ("OpGetCursorImage", c_wchar_p, [op_handle]),

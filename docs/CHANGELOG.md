@@ -3,6 +3,16 @@
 > 基线：上游 0.4.8.3（6d6b285，2026-07-07）。以下为本仓库自有迭代记录。
 > 位置：`docs/CHANGELOG.md`（已纳入版本库，每次 fix/feat 提交后追加）；`doc2/CHANGELOG.md` 为历史副本（doc2/ 在 .gitignore）。
 
+### 2026-12-12 第七十四批（perf：减少 FindColorBlockEx 密集结果的字符串临时分配）
+
+`FindColorBlockEx` 与聚类模式 `FindColorBlockExS` 直接追加坐标数字和分隔符，避免每个坐标先创建多个临时宽字符串。扫描、坐标顺序、输出格式、1800 条上限和公开接口保持不变。
+
+- 三轮同进程 A/B：密集命中早停中位数快 5.16%（约 0.5 ms）；空结果、单命中处于测量噪声内，完整输出逐项一致。
+- `op_x64.dll` 与 `op_c_api_x64.dll` 分别缩小 1,024 字节；C API 的 474 个导出名完全一致。
+- 定向用例 3/3 通过。全量 833 条：803 PASS、29 SKIP，另有 1 条已知 Hook/DX 环境失败、4 条 DISABLED；失败与本改动无关。
+- 复测记录：`docs/2026-12/FindColorBlockEx_字符串拼装优化复核_20261212.md`。
+
+
 ### 2026-12-11 第八十六批（docs：提效总览五轮汇总 + 发布件可用性复核）
 
 **为什么做**：五轮提效（`1f392c6` / `aef9173` / `2a4993f` / `3b53f82` / `a234bd1`）的结论散在四份专题报告里，
@@ -535,7 +545,66 @@ INT8 动态量化（−34.4%）识别**全崩**（26 图 25 张输出空串）�
 报告：`docs/2026-12/单DLL交付决策_fp16对比_20261210.md`；可复现探针 `scripts/probes/ocr_ab_fp16.py`、`tune_ocr.py`、`tune_threads.py`。
 
 
-### 2026-12-10 第七十三批（perf：OCR 找字 / 找图 / OpenCV 找图提速 —— 全量基准实测）
+### 2026-12-10 第七十三批（fix：系统录制轮询通道漏录注入轨迹 + 序列化越界）
+
+第八批"键鼠录制"上线后，实机验收发现两个**只有在真实业务路径下才会暴露**的缺陷。
+
+#### 1. 轮询补点通道绕过了注入过滤（功能语义错）
+
+`SystemInputRecorder` 有两条采集通道：
+
+| 通道 | 判据 | 能否识别注入 |
+|---|---|---|
+| 钩子 `WH_MOUSE_LL/WH_KEYBOARD_LL` | `MSLLHOOKSTRUCT.flags & LLMHF_INJECTED` | 能 |
+| 轮询补点 (`poll_interval_ms`) | 只 `GetCursorPos()` | **不能** |
+
+于是 `capture_injected=0`（默认"只录真人"）时，程序注入一段鼠标轨迹 → 钩子把每条都滤掉 →
+**轮询把每个位置当成真实移动补一条**。用户看到的是：明明关掉了注入采集，还是录到一条完整的机器轨迹。
+实测一次 30 步注入，录到 **30 条**，全部来自轮询通道。
+
+修法（`libop/input/SystemInputRecorder.cpp`）：
+
+- `Impl::injected_quiet_until_ticks` + `Impl::kInjectedQuietMs = 40`：钩子每滤掉一条注入事件
+  就把"轮询静默截止时刻"往后推 40ms（连续注入会不断续期）。
+- 真实（非注入）事件调用 `note_real_input()` 立刻清零 —— **基准是否可信必须由事件本身重置**。
+- 轮询在静默期内不补点；静默刚解除时若 `last_valid == false`，只把当前位置登记为新基准、
+  不落盘。
+
+后两条是踩出来的：只做第一步时，窗口刚过期轮询仍拿"窗口前的旧位置"当基准，把整段注入位移
+当成一次跳跃补 1 条；改成窗口内置 `last_valid=false` 后，下一次轮询又把**当前**（仍是注入后的）
+位置当基准落盘，漏 2 条（相隔 724ms）。所以"抑制到看见第一条真实事件为止"才是正确语义。
+
+- 新用例 `SystemInputRecorderHookTest.PollChannelDoesNotLeakInjectedMovement`：
+  `poll_interval_ms=8` + `capture_injected=0`，注入 12 步位移，断言 `stats().events == 0`。
+  **注意**：已有的 `InjectedEventsFilteredByDefault` 用的是 `poll_interval_ms=0`，根本不走轮询，
+  恰好绕开了本缺陷 —— 这就是为什么旧用例全绿而功能是坏的。
+- **反向验证**：加 `OP_DISABLE_QUIET` 短路 `note_injected_input` 后重跑 →
+  用例报"轮询通道把注入轨迹补录进来了 **11** 条"并 FAILED；恢复后 PASS。
+
+#### 2. `OpInputRecordSystemEx` 的 STATE/STOP 返回非法 JSON
+
+`swprintf_s` 里用裸 `%s` 塞 Windows 路径，`D:\AutoPro\...` 反斜杠产生 `\A` 非法转义 →
+Python `json.loads` 直接抛 `Invalid \escape`。改为先拼前缀、再用 `json_escape()` 拼路径；
+`last_error()` 同样处理。
+
+#### 3. 补齐 Python 绑定
+
+`bindings/python/op/_ffi.py` 缺 4 个 `OP_CALL` 原型（`OpInputRecordSystem` /
+`OpInputRecordSystemEx` / `OpSetPlaybackSmooth` / `OpGetPlaybackSmooth`）。
+ctypes 缺原型会按 `int` 返回并**截断指针**，在 x64 上表现为随机崩溃而非报错。
+
+#### 验证
+
+- 端到端（`workbench/sysrec_verify.py`，用 OP 自己的 `move_to` 当注入器，与真实业务同路径）：
+  - A `capture_injected=0` + 注入 → `events=0`、`skipped=30`
+  - B `capture_injected=1` + 注入 → `events=31`，`sx/sy`、`hwnd` 齐全
+  - C/D 引点开关：`LOAD=31`，`smooth_on=113`，`smooth_off=31`
+- 全量回归：**832 用例 / 803 PASS / 2 FAILED**，两条均为既有项
+  （`HookCaptureTest.BindLoadsMissingGraphicsAndInputModulesOnDemand` 环境项、
+  `CaptureModeTest.DownCpuAddsDelayAfterEachCapture` 时序抖动，单跑 PASS）。
+
+
+### 2026-12-10 第七十三批【opt2 · 提效线】（perf：OCR 找字 / 找图 / OpenCV 找图提速 —— 全量基准实测）
 
 本批在**独立工作副本** `D:\AutoPro\op-master\op-perf`（git worktree，原始 `op/` 一字未改）里做性能优化，
 口径：**同一台机器、同一次会话**内用同一份 `benchmarks/bench.py` 跑原始 DLL 与优化后 DLL 对照，
@@ -4600,6 +4669,52 @@ op_algorithm_windows_test.cpp）在位。
 - **遗留**：本次挂起遗留在系统中的僵尸 op_test.exe（PID 16552，内核态杀不掉）持有 `tests/op_test.exe` 文件锁 → **需重启系统释放**；重启前增量链接会 LNK1104，验证用的是临时改名目标 `op_test_new.exe`（已还原，CMakeLists 无残留）。
 
 ## [Unreleased] — 2026-09
+
+### 2026-12-10（收尾 · 4-A 收尾验证 + 冷备份基线 + 指南更正）
+
+**背景**：15:23 有一次未收尾的构建（`op_c_api_x64.dll` 全量重编但未跑回归、未同步 release、未重新部署），
+且 `三版本对照与恢复指南` 有三处过时结论。本轮按序收尾。
+
+**1) 4-A 构建验证（onedll 分支）**
+- 回归实测：**807 用例 / 791 PASS / 15 SKIP / 1 FAILED**，耗时 125 s。
+- 15 SKIP 全为环境项：`IntegrationTest.BindUnbindFurMarkIfPresent` 1 + `WgcTest.*` 8（Win10 进程级熔断，有意设计）+ `OpenCvTest.*` 6（缺真实照片素材）。
+- 唯一 FAILED `RegistryApiTest.StringAndDwordRoundTrip` **定位为本机环境故障，非回归**：断言落在 `tests/crypto_draw_test.cpp` 的"清理后必须读不到"，而本机 `RegDeleteTreeW` / `RegDeleteKeyW` 对 HKCU 任意子键恒返回 `31`（ERROR_GEN_FAILURE，"A device attached to the system is not functioning."），`reg.exe` 与 PowerShell `Remove-Item` 同样失败——该键根本删不掉，测试末尾断言必然红。同一用例在 `op` 分支因环境判据命中而 SKIP。`op` 与 `onedll` 的测试源码 `diff --strip-trailing-cr` 为 **0 行**，排除新增回归。
+- 产物时间线核对（PE TimeDateStamp）：线上部署件与 `smoke_isolated` 均为 06:25:47 同款；15:23 构建为 07:24:04 全量重编。`release-2026-12-10/` 里留的是 11:14 早期件（65.9 MB），未被覆盖。
+- 已同步 release 并重新部署 5 处，sha1 全为 `a9c8d0c04b71acf9ae450c668d49a663efa3a1e5`。
+- **冷加载验证**：仅含 `op_c_api_x64.dll` + `op_x64.dll` + `op_test.exe` 的临时目录内跑 `OpTest.VersionIsNotEmpty` → `Version: 5.2.0`，4/4 PASS。（只拷 `op_c_api_x64.dll` 一个会 `0xC0000135`，因 `op_test.exe` 还依赖 `op_x64.dll`。）
+
+**2) 新冷备份基线**
+- `backup/make_backup.py` 扩展：新增 `onedll-bin/` 快照源（此前只备 `op/bin/x64`，即 master 分支产物，**与线上部署件不是同一个东西**）；manifest 增加 `branch_refs`，记录 master / perf / min / onedll 四条平行分支各自的 commit 与 worktree 路径；`worktree` 名与分支名不同名（`op-perf` / `op-min`），用显式映射表而非字符串拼接。
+- 产物 `backup/2026-12-10_stable/`：1010 MB / 50 项，`--verify` 通过 0 异常；两个 bundle 均 `records a complete history`。
+
+**3) 指南更正（提交 4292417）**
+- HEAD 锚点：master `539229c`→`99ad158`，onedll `3a0f3ff`→`a882379`；删除"`3a0f3ff` 待补推"（四条分支均已与远端逐 sha 一致）。
+- 补记 master 与 perf 是**平行**关系（非父子），三条变体分支各落后 master 7 个提交、都不含 `9e4b93c`/`e077f5c`/`3e0d05d` 三个录制提交 —— 因此变体 DLL 没有 `OpInputRecordSystem*` 符号，是设计取舍而非回归。
+- 回归口径统一，附 SKIP 构成与 FAILED 定性。
+- 部署路径更正为 `D:\AutoPro\OPTool`（迁移后 `D:\GMPLUG\GMAJ\_dev\OPTool\` 已不存在，原记录的 `_smoke_extra` 路径未重建）。
+- 铁律由 3 条增至 5 条：新增"`op_test.exe` 冷加载需两个 DLL"与"本机 HKCU 子键删不掉"。
+
+
+### 2026-12-10（第八批 · 键鼠录制：录真人操作 + 轨迹补点）
+
+**背景**：用户反馈"目前的键鼠录制只能是 OP 自身的事件输入，通用性太低，我需要的是录制用户的随机键鼠操作，并且完美复原轨迹"。核查确认原 `InputRecord` 只录 OP 自己调用输入 API 产生的事件（事件源在 `WinMouse::trace_move` / `KeyboardBackend::trace_key` 的出口），用户手动操作时 OP 不在调用栈上，**一条都录不到** —— 不是参数问题，是事件来源接错了。
+
+- **新增 `libop/input/SystemInputRecorder.{h,cpp}`**：进程级低级钩子采集器（`WH_MOUSE_LL` + `WH_KEYBOARD_LL`），装钩子后用户在任何窗口里的操作都能录到。双通道设计：钩子主通道 + 光标轮询补通道（默认 8ms），后者补回被 Windows 消息队列合并掉的中间点。采集到的事件走 `emit_input_event(-1, ...)` 汇入**同一条总线**，因此回放、`SetInputMonitor` 监听、主从同步全部自动可用，不需要第二套机制。
+  - 注入事件（`LLMHF_INJECTED`/`LLKHF_INJECTED`）默认**过滤**：否则边放边录会自激放大；需要时用 `capture_injected=1` 打开。
+  - 钩子必须装在有消息泵的专用线程上（`PeekMessage`/`WaitMessage` 循环）——无消息泵的线程上 `SetWindowsHookEx` 会返回非空但回调永远不来（踩过）。
+  - 每条事件额外带**屏幕坐标** `sx/sy` 与录制时的**前台窗口** `hwnd_fg`：原 `x/y` 是客户区坐标、依赖当时的绑定窗口，而用户操作时鼠标可落在任意窗口。`InputEvent::external()` 判定是否具备屏幕语义。
+- **新增 `libop/input/TrajectoryResample.{h,cpp}`**：回放前对移动段做 **Catmull-Rom** 补点。低级钩子约 100~125Hz，快速划动时相邻采样点能差 40~70px，直接逐点放出是**折线**，一眼就是机器人。
+  - Catmull-Rom 过所有控制点，补出来的曲线**必然穿过原始采样点** —— 原始轨迹完整保留，只是中间变密。
+  - 时间按段长比例分配，**总时长不变**，速度曲线保持原样（平均分配会把快甩压成匀速，正是判伪特征）。
+  - **遇非移动事件断笔画**：补点绝不跨过一次点击，点击落点必须逐像素精确。
+  - 参数：`max_step_px=6`（人眼光滑阈值 3~8px 取中）、`max_steps=24`（防 2000px 跳变被拆成上百点把节奏撑慢）、`min_step_px=2`（静止抖动不补）。
+- **接入**：`InputEventBus::playback_run` 在时间轴推进前补点；新增 `set_trajectory_smooth(bool)` / `trajectory_smooth()` / `playback_expanded_count()`。
+- **C API（4 个新导出，裸名已验）**：`OpInputRecordSystem`（START/STOP/STATE）、`OpInputRecordSystemEx`（UTF-8 JSON 选项 + 落盘路径）、`OpSetPlaybackSmooth`、`OpGetPlaybackSmooth`；`include/libop.h` 同步 `InputRecordSystem` / `InputRecordSystemEx` / `SetPlaybackSmooth` / `GetPlaybackSmooth`。
+- **顺带修的真缺陷**：`Op::InputRecordSystem`（非 Ex 版）把 `InputRecordSystemEx` 产出的 JSON 丢掉了 —— C API 只返回一个字符串，STATE 的 `running` 字段、STOP 的 `events`/`path` 全都看不到，调用方永远拿到空串。改为 STATE/STOP 时返回 JSON。
+- **测试**：新增 `tests/system_input_recorder_test.cpp`（14 条：消息映射 11 + 钩子生命周期/注入过滤/端到端落盘 3）、`tests/trajectory_resample_test.cpp`（12 条：过点性/单调性/总时长/点击断段/屏幕坐标插值等）、`tests/input_timeline_batch_test.cpp` 新增 4 条（C API 端到端落盘、STATE 往返、补点开关往返、`PlaybackDensifiesSparseTrajectory` 集成）。
+- **反向验证（故意改错 → 必须红，实测已红再恢复）**：①滚轮偏移不按 `SHORT` 解释 → `WheelDeltaSignPreserved` FAILED；②去掉 `LLKHF_EXTENDED` 映射 → `ExtendedKeyKeepsExtendedFlag` FAILED；③注入过滤取反 → `InjectedEventsFilteredByDefault` FAILED；④笔画收集跳过中间的按键 → `ClickSplitsDensificationPerStroke` FAILED。
+- **验证**：全量 **806 用例 / 801 PASS**，2 FAILED 均为既有项（`HookCaptureTest.BindLoadsMissingGraphicsAndInputModulesOnDemand` 环境项；`CaptureModeTest.DownCpuAddsDelayAfterEachCapture` 时序抖动，单跑 3/3 PASS）→ 零回归。
+- **踩坑**：①`InjectedEventsFilteredByDefault` 原断言 `EXPECT_EQ(0u, cap_.size())` 单跑绿、全量偶发红（拿到 2 条）——采集器推进的是**进程级共享总线**，其他用例的真实输入也会被监听回调看到，属测试隔离问题，改为只钉 `injected_skipped > 0` + 正向闭环；②`MemorySearchTest.FindDataWildcardMatches` 在全量串跑时让进程崩溃、单跑 6/6 PASS，与既有 `RunAppLaunchesShortcut` 同类套件间隔离问题，非本批引入（本批未触及内存搜索）；③`_wb_build.py` 退出码 1 是**假报**（GBK 控制台遇 `\ufffd` 抛 `UnicodeEncodeError`），真实错误须读 `build/nmake-x64-Release/_wb_build_out.txt`。
 
 ### 2026-09-17（键鼠增强与加固批次，`156015f`）
 

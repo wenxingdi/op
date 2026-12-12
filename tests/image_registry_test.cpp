@@ -8,6 +8,7 @@
 // 反向验证（CLAUDE.md 强制）：见文件末尾注释。
 
 #include "test_support.h"
+#include "../libop/image/Image.h"
 
 #include <gtest/gtest.h>
 
@@ -52,6 +53,41 @@ std::wstring RegisterBgra(op_handle h, int w, int h_, const std::vector<unsigned
 }
 
 } // namespace
+
+// 32bpp CImage 转换必须保留全部 BGRA 字节，并尊重正/负 pitch 与行填充。
+TEST(ImageRegistryTest, TranslateBgraPreservesBytesAndSignedPitch) {
+    for (int width : {1, 3, 17}) {
+        const int height = 5;
+        const int row_bytes = width * 4;
+        const auto expected = MakePatternBgra(width, height);
+        for (int padding : {0, 12}) {
+            const int stride = row_bytes + padding;
+            for (int direction : {1, -1}) {
+                std::vector<unsigned char> source(size_t(stride) * height, 0xEE);
+                for (int y = 0; y < height; ++y) {
+                    const int source_y = direction == 1 ? y : height - 1 - y;
+                    for (int x = 0; x < row_bytes; ++x) {
+                        source[size_t(source_y) * stride + x] =
+                            x % 4 == 3 ? static_cast<unsigned char>(y * 37 + x) : expected[size_t(y) * row_bytes + x];
+                    }
+                }
+                op::Image image;
+                image.create(width, height);
+                image.translate(source.data() + (direction == 1 ? 0 : size_t(height - 1) * stride),
+                                4, direction * stride);
+                for (int y = 0; y < height; ++y) {
+                    for (int x = 0; x < row_bytes; ++x) {
+                        const auto value = x % 4 == 3 ? static_cast<unsigned char>(y * 37 + x)
+                                                     : expected[size_t(y) * row_bytes + x];
+                        ASSERT_EQ(image.pdata[size_t(y) * row_bytes + x], value)
+                            << "width=" << width << " padding=" << padding << " direction=" << direction
+                            << " y=" << y << " byte=" << x;
+                    }
+                }
+            }
+        }
+    }
+}
 
 // M1：注册后尺寸正确
 TEST(ImageRegistryTest, LoadReturnsHandleAndSize) {
