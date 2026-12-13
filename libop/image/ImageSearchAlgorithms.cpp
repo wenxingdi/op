@@ -1878,27 +1878,70 @@ void ImageSearchAlgorithms::bgr2binary(vector<color_df_t> &colors) {
     _binary.clear();
     if (_src.empty())
         return;
-    int ncols = _src.width, nrows = _src.height;
-    _binary.create(_src.width, _src.height);
+    const int ncols = _src.width, nrows = _src.height;
+    _binary.create(ncols, nrows);
+    if (ncols <= 0 || nrows <= 0)
+        return;
+    // 先整图铺背景色，命中像素再单独改成 WORD_COLOR。
+    // 原实现是"每像素先写 BKCOLOR、命中再覆盖成 COLOR"，即每次命中都多一次写；
+    // 而二值图里背景像素本就占绝大多数，memset 一次比逐像素赋更快。
+    memset(_binary.pixels.data(), WORD_BKCOLOR, static_cast<size_t>(_binary.size()));
+    if (colors.empty())
+        return; // 无色描述 ⇒ 全背景（与原实现一致：内层循环空转）
+
+    // ---- SSE2 快路径（2026-12-13 perf3）----
+    // 逐像素 IN_RANGE 是 4 次「取绝对值 + 比较」，1600x900 = 144 万像素时全部成本在此。
+    // color_range_mask4 一次判 4 个像素，且 4 像素全不命中（扫色最常见情形）时
+    // 只需一次 movemask 判断就跳过写回。颜色条数 <= 8 与 find_color 同口径，
+    // 更多颜色走下面的标量兜底（避免每条颜色都过一遍 SIMD 反而变慢）。
+    if (colors.size() <= 8) {
+        std::vector<simd_color_df> sv;
+        sv.reserve(colors.size());
+        for (const auto &it : colors)
+            sv.emplace_back(it);
+        for (int i = 0; i < nrows; ++i) {
+            const unsigned int *psrc = _src.ptr<unsigned int>(i);
+            unsigned char *pbin = _binary.ptr(i);
+            int j = 0;
+            for (; j + 4 <= ncols; j += 4) {
+                int any = 0;
+                for (const auto &it : sv) // 对每个颜色描述
+                    any |= color_range_mask4(psrc + j, it.color, it.df);
+                if (!any)
+                    continue;
+                // 掩码按像素序号展开写回：保留"任一条颜色命中即为 WORD_COLOR"语义
+                for (int k = 0; k < 4; ++k) {
+                    if ((any >> k) & 1)
+                        pbin[j + k] = WORD_COLOR;
+                }
+            }
+            // 行尾不足 4 像素，按逐像素标量补扫（语义与 SIMD 分支完全一致）
+            for (; j < ncols; ++j) {
+                const color_t &px = reinterpret_cast<const color_t *>(psrc)[j];
+                for (const auto &it : sv) {
+                    if (IN_RANGE(px, it.scalar_color, it.scalar_df)) {
+                        pbin[j] = WORD_COLOR;
+                        break;
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    // 标量兜底：颜色条数 > 8
     for (int i = 0; i < nrows; ++i) {
         auto psrc = _src.ptr<color_t>(i);
-
         auto pbin = _binary.ptr(i);
         for (int j = 0; j < ncols; ++j) {
-            *pbin = WORD_BKCOLOR;
             for (auto &it : colors) { // 对每个颜色描述
-                if (IN_RANGE(*psrc, it.color, it.df)) {
-                    *pbin = WORD_COLOR;
+                if (IN_RANGE(psrc[j], it.color, it.df)) {
+                    pbin[j] = WORD_COLOR;
                     break;
                 }
             }
-            ++pbin;
-            ++psrc;
         }
     }
-    // test
-    // cv::imwrite("src.png", _src);
-    // cv::imwrite("binary.png", _binary);
 }
 
 // 二值化
