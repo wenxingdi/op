@@ -3,6 +3,48 @@
 > 基线：上游 0.4.8.3（6d6b285，2026-07-07）。以下为本仓库自有迭代记录。
 > 位置：`docs/CHANGELOG.md`（已纳入版本库，每次 fix/feat 提交后追加）；`doc2/CHANGELOG.md` 为历史副本（doc2/ 在 .gitignore）。
 
+### 2026-12-13 perf：找图灰度/积分图缓存（同图重复搜索 −36~47%）
+
+`docs/2026-12/找图灰度积分图缓存_20261213.md`
+
+上一轮 SIMD 把 `build_gray_and_sum` 压到 1.1 ms，但它仍是**固定成本**：`_src` 没变时这份
+灰度图与积分图逐位相同，原先每次 `FindPicTh`/`FindPicExTh` 都重算。
+
+**收益（1600×900，模板全 miss，`scripts/probes/bench_findpic_cache.py`）**：
+
+| 场景 | 第 1 次 | 命中 | 省 |
+|---|---|---|---|
+| 1 模板 | 1.277 ms | 0.672 ms | **47.3%** |
+| 8 模板 | 2.591 ms | 1.654 ms | **36.2%** |
+
+跨句柄对照 `2.562 − 1.654 = 0.908 ms` ≈ 单模板的 0.863 ms ⇒ 缓存吃掉的正是那一次建图，
+**与模板数无关**。
+
+**收益范围（必须说清）**：**屏幕模式为 0** —— 每次截屏都推进源图代次，按设计永不命中
+（命中即拿旧帧结果）。收益只在「同一张图 / 同一 `img:` 句柄反复搜索」的写法上，
+含 `pic:` 显示模式（一次性解码后 `_pic` 复用）。
+
+**判据四条**（`ensure_gray_and_sum()`）：源图身份（pdata+宽高）、源图内容代次、缓冲内容代次、
+尺寸自洽（`_gray==src`、`_sum==src+1`）。
+
+三个必须记的坑：
+
+- 🔴 **`_sum` 是全类共享的草稿纸**：`record_sum`（FindColorBlock 家族/get_rois/_bin_ocr 五处）、
+  `FindLine`（`_sum.create(360,h)`）、`bgr2binarybk`（`_gray.fromImage4`）都会改写它，
+  三处各补一次 `invalidate_gray_sum_cache()`。FindLine 那条按源图尺寸读 360 宽表会**越界**
+- 🔴 **`set_borrowed_source` 不能无条件推进代次**：`img:` 内存版每个 C API 调用都会重绑，
+  无条件 +1 ⇒ 命中率恒 0，缓存等于白加（首版实测就是这样）。改为"仅当 img 身份或 pdata 变化才推进"
+- 🔴 **产物不同步会伪装成逻辑 bug**：首轮红在 `hits=0`，真因是 `op_test.exe` 编译自旧测试源码
+  —— 报错行号与当前源码对不上（126 是注释行）就是最快判据
+
+**测试**：`tests/image_gray_sum_cache_test.cpp` 5 条白盒（用 `_gs_hits/_gs_misses` 计数判"真命中"，
+不用计时）+ 端到端 `MemImageTest.FindPicAfterColorBlockStillFindsTemplate`（色块把 `_sum` 换成
+同尺寸二进制积分图，只能靠内容代次识别）。变异 1~5（去 epoch / 去 token / 去尺寸兜底 / 去宽高 /
+不记命中）均红；变异 6（无条件推进）是天然红的，首轮真跑出来过。
+
+**回归**：定向 7/7 绿；全量 **974 ran / 942 PASS / 30 SKIP / 2 FAILED**（基线 968/936/2，
++6 = 新增 5 + 1 条端到端；FAILED 集合不变，仍是两个既有环境项）。
+
 ### 2026-12-13 perf：`build_gray_and_sum` SIMD 化（find_pic 家族地基，固定成本 −33%）
 
 `docs/2026-12/灰度积分图SIMD_20261213.md`

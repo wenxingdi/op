@@ -37,6 +37,11 @@ void capture_region(OpContext *context, long x, long y, long width, long height,
             return;
         }
 
+        // 源图像素已换（requestCapture 内部 create() 走 realloc，缓冲区地址常常原地复用，
+        // 光看 pdata 判不出"换了帧"）。找图的灰度/积分图缓存以此代次为唯一判据 ——
+        // 屏幕模式下每次截屏都推进，缓存因此永不命中（每帧都是新画面，命中即错）。
+        context->image_proc.mark_src_dirty();
+
         // 截图偏移必须和成功捕获后的坐标保持一致，后续找图、找色会用它还原窗口坐标。
         context->image_proc.set_offset(x, y);
         std::forward<Fn>(fn)();
@@ -149,6 +154,10 @@ inline bool bind_image_region(OpContext *context, const std::wstring &handle, lo
     // 关键：偏移清零。回调用的是子区域内坐标，
     // 因此需要把子区域原点（left,top）回传给调用方，由它加回去得到「图像内坐标」。
     // 屏幕版对应的是 _x1 + _dx（截屏偏移 + 客户区偏移），这里对应 left/top。
+    // 借用整图的路径由 set_borrowed_source 自己推进代次；裁剪路径的 create+memcpy
+    // 同尺寸时也会拿到同一块缓冲区（realloc 原地扩展），故这里再显式推进一次 ——
+    // 找图灰度/积分图缓存靠它区分"同一句柄的不同区域/不同时刻"。
+    context->image_proc.mark_src_dirty();
     context->image_proc.set_offset(0, 0);
     if (origin_x)
         *origin_x = left;

@@ -358,6 +358,76 @@ TEST(MemImageTest, MultiColorAndColorBlockAreSafe) {
 }
 
 
+// 找图灰度/积分图缓存的**跨算法失效**——端到端版（perf5，2026-12-13）。
+//
+// 白盒用例（image_gray_sum_cache_test.cpp）验证缓存机制本身；这一条验证真实调用链：
+// FindColorBlock 内部会 record_sum(_binary)，把共享的 _sum 改写成**二进制**积分图。
+// 它和源图积分图尺寸完全一致（都是 w+1 x h+1），所以尺寸自洽判据查不出来 ——
+// 只有内容代次（invalidate_gray_sum_cache）能挡住。漏了就会拿二值积分图去比灰度下界，
+// 所有候选位置被拒，表现为"明明有图却找不到"。
+TEST(MemImageTest, FindPicAfterColorBlockStillFindsTemplate) {
+    CApiHandle api;
+    opcv::RemoveAllTemplates();
+
+    const int ts = 24;
+    std::vector<test_support::uchar> templ_bgra(size_t(ts) * ts * 4, 0);
+    for (int y = 0; y < ts; ++y) {
+        for (int x = 0; x < ts; ++x) {
+            const size_t i = (size_t(y) * ts + x) * 4;
+            const unsigned char v = static_cast<unsigned char>(((x / 4 + y / 4) % 2) ? 250 : 10);
+            templ_bgra[i + 0] = v;
+            templ_bgra[i + 1] = static_cast<unsigned char>(255 - v);
+            templ_bgra[i + 2] = static_cast<unsigned char>((v + 100) % 256);
+            templ_bgra[i + 3] = 255;
+        }
+    }
+    const auto bmp = test_support::BuildBmp32TopDown(ts, ts, templ_bgra);
+    const std::wstring tpath = test_support::GetTempBmpPath(L"op_memimage_cache_template.bmp");
+    HANDLE f = CreateFileW(tpath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    ASSERT_NE(f, INVALID_HANDLE_VALUE);
+    DWORD written = 0;
+    WriteFile(f, bmp.data(), static_cast<DWORD>(bmp.size()), &written, nullptr);
+    CloseHandle(f);
+
+    TestImage big;
+    big.width = 300;
+    big.height = 200;
+    big.pixels.assign(size_t(big.width) * big.height * 4, 0);
+    for (size_t i = 0; i < size_t(big.width) * big.height; ++i) {
+        big.pixels[i * 4 + 0] = 100; // B
+        big.pixels[i * 4 + 1] = 120; // G
+        big.pixels[i * 4 + 2] = 140; // R
+        big.pixels[i * 4 + 3] = 255;
+    }
+    const int tx = 150, ty = 90;
+    for (int y = 0; y < ts; ++y) {
+        for (int x = 0; x < ts; ++x) {
+            const size_t s = (size_t(y) * ts + x) * 4;
+            const size_t d = (size_t(ty + y) * big.width + (tx + x)) * 4;
+            for (int c = 0; c < 4; ++c)
+                big.pixels[d + c] = templ_bgra[s + c];
+        }
+    }
+    const std::wstring handle = Register(api.handle, big);
+    ASSERT_FALSE(handle.empty());
+
+    int fx = -1, fy = -1;
+    ASSERT_EQ(OpFindPicFromMem(api.handle, handle.c_str(), 0, 0, 0, 0, tpath.c_str(), L"101010", 0.9, 0, &fx, &fy), 0)
+        << "基线：模板必须能找得到";
+    EXPECT_NEAR(fx, tx, 2);
+    EXPECT_NEAR(fy, ty, 2);
+
+    // 用色块把 _sum 换成二进制积分图（尺寸与源图积分图相同 → 只能靠代次识别）
+    const wchar_t *block = OpFindColorBlockExFromMem(api.handle, handle.c_str(), 0, 0, 0, 0, L"64788c", 1.0, 30, 4, 4);
+    ASSERT_NE(block, nullptr);
+
+    fx = fy = -1;
+    EXPECT_EQ(OpFindPicFromMem(api.handle, handle.c_str(), 0, 0, 0, 0, tpath.c_str(), L"101010", 0.9, 0, &fx, &fy), 0)
+        << "色块识别之后找图仍必须命中（缓存必须因 _sum 被改写而失效）";
+    EXPECT_NEAR(fx, tx, 2);
+    EXPECT_NEAR(fy, ty, 2);
+}
+
 // 关键：**同一个 Op 实例**里先产生非零偏移，再调内存版，坐标必须不受污染。
 //
 // 为什么必须单独加这一条（反向验证发现的盲区）：

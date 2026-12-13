@@ -159,6 +159,10 @@ bool CaptureRegion(
         setlog("error requestCapture");
         return false;
     }
+    // 换了帧：找图的灰度/积分图缓存代次必须推进（这里与 OpCaptureHelpers 是两条
+    // 独立的截屏入口，漏一处就会出现"同一实例先 find_pic 再走 OpenCV 找图，
+    // 后者拿到上一帧缓存"的错。两处都要改）。
+    image_proc.mark_src_dirty();
 
     image_proc.set_offset(x1, y1);
     auto &img = image_proc._src;

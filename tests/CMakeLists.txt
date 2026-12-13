@@ -183,6 +183,8 @@ set(OP_TEST_SOURCES
   "mem_image_test.cpp"
   # 图像零拷贝借用视图（2026-12-10，找图提效）：所有权契约 + 反向验证。
   "image_borrow_test.cpp"
+  # 找图灰度/积分图缓存（2026-12-13，perf5）：命中计数 + 四条失效路径。
+  "image_gray_sum_cache_test.cpp"
   "yolo_test.cpp"
   "yolo_task_test.cpp"
   # YOLO 任务族 Ex2 过滤变体（2026-11-26）：classify/segment/pose/obb 的过滤/截断/JSON 契约

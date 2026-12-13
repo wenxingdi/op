@@ -156,6 +156,34 @@ class ImageSearchAlgorithms {
     // `_gray.fromImage4(src); record_sum(_gray);` 逐位等价（浮点无关，纯整数运算），
     // 但少了一整趟 4MB 级内存读取，实测 1366x768 前缀开销 2.83ms -> 1.11ms（2.5x）。
     void build_gray_and_sum(const Image &src4);
+
+    // ---- 找图灰度/积分图缓存（2026-12-13 perf5）----
+    // 背景：`build_gray_and_sum(_src)` 占单模板 find_pic 总耗时的 63%（1600x900 空模板集
+    // 1.148ms / 单模板 1.813ms）。它对**源图**做一次全图遍历，而 `img:` 内存版的一个常见
+    // 写法是「同一张截图 + 循环换模板反复 find_pic_from_mem」—— 像素完全没变，却每次都重建。
+    // 缓存命中即跳过重建，端到端只剩扫描成本。
+    //
+    // 命中判据必须同时成立（缺一就会拿到脏数据，甚至因 _sum 尺寸不符而越界读）：
+    //   1) 源图身份：pdata + width + height 相同；
+    //   2) 源图内容代次 _src_epoch 未变（任何改写 _src 像素的入口都会 mark_src_dirty）；
+    //   3) 缓冲未被别的算法改写：_gs_token 与建缓存时一致
+    //      （record_sum / bgr2binarybk / FindLine 三个写者各自 +1，见 .cpp 里的 invalidate 调用）；
+    //   4) 尺寸自洽：_gray == 源图尺寸、_sum == 源图尺寸 + 1（纯防御，挡住尺寸被换掉的脏缓冲）。
+    //
+    // 线程：与非缓存版同样的前提 —— 同一 ImageSearchService 上的并发 find_pic 本来就会互相
+    // 覆写 _gray/_sum（实例不是线程安全的），缓存不新增这一约束。
+    void ensure_gray_and_sum();
+    bool _gs_valid = false;
+    const unsigned char *_gs_pdata = nullptr;
+    int _gs_w = 0;
+    int _gs_h = 0;
+    uint64_t _gs_src_epoch = 0;
+    uint64_t _gs_token = 0;    // _gray/_sum 内容代次，任何非缓存写者都要 +1
+    uint64_t _gs_built = 0;    // 建缓存时的 _gs_token
+    // 命中/未命中计数（公开：单测与探针要判断"缓存是否真的生效"，不能靠计时 —— 计时
+    // 在 1ms 量级上与噪声同阶，判不出"命中了"还是"碰巧快"）。
+    uint64_t _gs_hits = 0;
+    uint64_t _gs_misses = 0;
     //[x1,x2),[y1,y2)
     // 内联到 header：这是找图内层循环里每个扫描位置都要调一次的判据函数
     // （1600x900 区域约 144 万次）。原先定义在 .cpp 里，跨翻译单元无法内联，
@@ -234,14 +262,44 @@ class ImageSearchAlgorithms {
     // 借用后 _src 与 img 共享像素，任何写入路径（create/release）都会因为
     // owns_data=false 而自动退回"新分配"，不会 free 别人的缓冲。
     void set_borrowed_source(std::shared_ptr<Image> img) {
+        // 代次只在**真的换了源图**时推进。必须这么判：`img:` 内存版的每个 C API 调用都会
+        // 重新绑定一次（with_mem_region -> bind_image_region -> 本函数），而绝大多数循环
+        // 反复搜索的是**同一个句柄**（像素没变）。无条件 +1 会让缓存命中率恒为 0，
+        // 等于白加一层（实测：首版就是这样，bench 命中率为 0）。
+        const bool source_changed = img != _src_holder || img == nullptr || img->pdata != _src.pdata;
         _src_holder = std::move(img);
         if (_src_holder && !_src_holder->empty())
             _src.borrow(_src_holder->width, _src_holder->height, _src_holder->pdata);
         else
             _src.release();
+        if (source_changed)
+            mark_src_dirty();
     }
 
     Image _src;
+    // 源图像素内容代次：任何**改写 _src 像素**的入口（截屏、读文件、裁剪拷贝、借用切换、
+    // OCR 预放大换图/还原）都必须 mark_src_dirty()，否则找图的灰度/积分图缓存会拿到
+    // 上一帧的结果（表现为"换了画面还按旧画面找"，且不报错）。
+    // 屏幕模式下每次截屏都会推进它 —— 所以缓存在屏幕模式**永不命中**（这是设计，不是缺陷：
+    // 每帧像素都不同，命中就意味着拿旧帧结果）。
+    uint64_t _src_epoch = 0;
+    void mark_src_dirty() {
+        ++_src_epoch;
+    }
+
+    // _gray / _sum 被挪作它用（record_sum / bgr2binarybk / FindLine）后必须调用：
+    // 内容代次 +1，令找图的灰度/积分图缓存全部失效。公开是因为单测要验证这条失效路径，
+    // 且未来新增的写者可能写在这个类之外。
+    void invalidate_gray_sum_cache() {
+        ++_gs_token;
+    }
+    // 缓存命中统计（单测/探针用：1ms 量级的分辨率下计时判不出"命中"，只能数次数）。
+    uint64_t gray_sum_cache_hits() const {
+        return _gs_hits;
+    }
+    uint64_t gray_sum_cache_misses() const {
+        return _gs_misses;
+    }
     // _src 借用时的源图所有者（借用期间保证像素不被释放）。空 = _src 自有缓冲。
     std::shared_ptr<Image> _src_holder;
     ImageBin _gray;

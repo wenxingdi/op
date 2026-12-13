@@ -1121,7 +1121,7 @@ template <typename OnMatch> static void scan_block_gray_simd(const GraySimdScan 
 long ImageSearchAlgorithms::FindPicTh(std::vector<PicMatchTemplate *> &pics, color_t dfcolor, double sim, long dir,
                                       long &x, long &y) {
     x = y = -1;
-    build_gray_and_sum(_src);
+    ensure_gray_and_sum();
     std::vector<rect_t> blocks;
     // 将小循环放在最外面，提高处理速度
     for (size_t pic_id = 0; pic_id < pics.size(); ++pic_id) {
@@ -1231,7 +1231,7 @@ long ImageSearchAlgorithms::FindPicTh(std::vector<PicMatchTemplate *> &pics, col
 long ImageSearchAlgorithms::FindPicExTh(std::vector<PicMatchTemplate *> &pics, color_t dfcolor, double sim, long dir,
                                         vpoint_desc_t &vpd) {
     vpd.clear();
-    build_gray_and_sum(_src);
+    ensure_gray_and_sum();
     std::vector<rect_t> blocks;
     // 将小循环放在最外面，提高处理速度
     for (size_t pic_id = 0; pic_id < pics.size(); ++pic_id) {
@@ -1676,6 +1676,9 @@ long ImageSearchAlgorithms::FindStrEx(std::map<point_t, ocr_rec_t> &ps, const ve
 long ImageSearchAlgorithms::FindLine(std::wstring &outStr) {
     outStr.clear();
     int h = static_cast<int>(sqrt(_binary.width * _binary.width + _binary.height * _binary.height)) + 2;
+    // _sum 被改用作霍夫累加器（360 x h，尺寸与源图无关）—— 找图缓存必须作废，
+    // 否则命中后 region_sum 会按源图尺寸去读这张小得多的表（越界）。
+    invalidate_gray_sum_cache();
     _sum.create(360, h);
     // 行：距离，列：角度
     _sum.fill(0);
@@ -1798,6 +1801,8 @@ static void clear_sum_borders(Image &sum) {
 }
 
 void ImageSearchAlgorithms::record_sum(const ImageBin &gray) {
+    // 本函数把 _sum 改写成 gray 的积分图 —— 找图缓存里那份"源图积分图"已被抹掉，必须作废。
+    invalidate_gray_sum_cache();
     // 积分图多一行一列作为零边界；每行用前缀和叠加上一行，避免逐像素 at<T> 索引计算。
     _sum.create(gray.width + 1, gray.height + 1);
     clear_sum_borders(_sum);
@@ -1928,6 +1933,30 @@ void ImageSearchAlgorithms::build_gray_and_sum(const Image &src4) {
         prev = cur;
         cur += _sum.width;
     }
+    // 缓存建立完成：记下这次用的源图身份/代次，以及 _gray/_sum 的内容代次。
+    // 放在函数尾部而不是调用方：build_gray_and_sum 是唯一的"正确内容"生产者，
+    // 由它自己登记，调用方就不可能登记错代次（早先想放在 ensure_ 里，但那样
+    // 一旦有人直接调 build_gray_and_sum，缓存就会记成"未建立"而永不命中）。
+    _gs_valid = true;
+    _gs_pdata = reinterpret_cast<const unsigned char *>(src4.pdata);
+    _gs_w = w;
+    _gs_h = h;
+    _gs_src_epoch = _src_epoch;
+    _gs_built = _gs_token;
+}
+
+// 找图的灰度/积分图缓存闸门（判据见头文件注释）。
+// 命中时 _gray/_sum 里已经是这份源图的正确内容，直接返回即可。
+void ImageSearchAlgorithms::ensure_gray_and_sum() {
+    if (_gs_valid && _src.pdata != nullptr && _gs_pdata == reinterpret_cast<const unsigned char *>(_src.pdata) &&
+        _gs_w == _src.width && _gs_h == _src.height && _gs_src_epoch == _src_epoch && _gs_built == _gs_token &&
+        _gray.width == _src.width && _gray.height == _src.height && _sum.width == _src.width + 1 &&
+        _sum.height == _src.height + 1) {
+        ++_gs_hits;
+        return;
+    }
+    ++_gs_misses;
+    build_gray_and_sum(_src);
 }
 
 // region_sum 已移入头文件内联（见 ImageSearchAlgorithms.h），此处不再有定义。
@@ -2032,7 +2061,8 @@ void ImageSearchAlgorithms::bgr2binarybk(const vector<color_df_t> &bk_colors) {
     int n = _binary.size();
     auto pdst = _binary.data();
     if (bk_colors.size() == 0) { // auto
-        // 转为灰度图
+        // 转为灰度图（_gray 被改写成源图灰度，但**没有**配套的 _sum）—— 找图缓存不能复用。
+        invalidate_gray_sum_cache();
         _gray.fromImage4(_src);
 
         // 获取背景颜色

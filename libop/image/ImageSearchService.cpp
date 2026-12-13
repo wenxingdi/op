@@ -1856,12 +1856,14 @@ double ImageSearchService::begin_ocr_upscale(Image &saved_src) {
     if (up.empty()) return 1.0;
     saved_src = std::move(_src);
     _src = std::move(up);
+    mark_src_dirty(); // 源图换成放大图
     return k;
 }
 
 void ImageSearchService::end_ocr_upscale(Image &saved_src) {
     if (saved_src.empty()) return;
     _src = std::move(saved_src);
+    mark_src_dirty(); // 还原成放大前的源图
 }
 
 void ImageSearchService::scale_ocr_result(vocr_rec_t &res, vocr_line_ext_t &ext, double inv) const {
@@ -2764,6 +2766,7 @@ long ImageSearchService::OcrFromFile(const wstring &files, const wstring &color,
     wstring fullpath;
     if (Path2GlobalPath(files, _curr_path, fullpath)) {
         _src.read(fullpath.data());
+        mark_src_dirty(); // 源图换成文件内容：找图灰度/积分图缓存作废
         return OCR(color, sim, retstr);
     }
     return 0;
@@ -2775,6 +2778,7 @@ long ImageSearchService::OcrAutoFromFile(const wstring &files, double sim, std::
     if (!Path2GlobalPath(files, _curr_path, fullpath))
         return 0;
     _src.read(fullpath.data());
+    mark_src_dirty(); // 源图换成文件内容：找图灰度/积分图缓存作废
     // 经 OcrAuto 而非直调 OcrFree：口径相同（Auto 系 = 免字库，不走字库），
     // 且统一经过 OCR 帧 memo（画面未变时命中直接返回上次结果）。
     return OcrAuto(sim, retstr);
@@ -2786,6 +2790,7 @@ long ImageSearchService::ocr_auto_color_from_file(const wstring &files, const ws
     wstring fullpath;
     if (Path2GlobalPath(files, _curr_path, fullpath)) {
         _src.read(fullpath.data());
+        mark_src_dirty(); // 源图换成文件内容：找图灰度/积分图缓存作废
         return ocr_auto_color(color, sim, retstr); // 复用真实 ocr_auto_color：颜色二值化后再免字库 OCR
     }
     return 0;
@@ -3080,11 +3085,15 @@ long ImageSearchService::find_str_mem(const std::wstring &handle, const std::wst
         Image *saved;
         std::shared_ptr<Image> *target_holder;
         std::shared_ptr<Image> *saved_holder;
+        ImageSearchAlgorithms *self;
         ~RestoreGuard() {
             *target = std::move(*saved);
             *target_holder = std::move(*saved_holder);
+            // 还原回屏幕源图：代次必须推进，否则还原后的 find_pic 可能命中
+            // 「借用 img 句柄期间」留下的灰度/积分图缓存（尺寸常常相同，光看尺寸判不出来）。
+            self->mark_src_dirty();
         }
-    } guard{&_src, &saved, &_src_holder, &saved_holder};
+    } guard{&_src, &saved, &_src_holder, &saved_holder, this};
 
     return find_str_batch(json_targets, L"", sim, out_json);
     return find_str_batch(json_targets, L"", sim, out_json);
