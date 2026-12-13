@@ -1815,12 +1815,63 @@ void ImageSearchAlgorithms::record_sum(const ImageBin &gray) {
     }
 }
 
+namespace {
+// 4 个 int32 的组内前缀和（slli+add 两轮 = log2(4) 步）。
+inline __m128i prefix_sum4(__m128i v) {
+    v = _mm_add_epi32(v, _mm_slli_si128(v, 4));
+    v = _mm_add_epi32(v, _mm_slli_si128(v, 8));
+    return v;
+}
+
+// 4 个非负 int32 精确除以 1000（等价于标量的 /1000 整数除法，**不是**浮点近似）。
+// magic = 0x10624DD3，即 q = (x * M) >> 38；已用 Python 在 x ∈ [0, 255500] 全区间验证
+// 与 `x / 1000` 逐个相等（0 个不符）—— 输入上界就是 255*299+255*587+255*114+500 = 255500。
+// SSE2 没有带符号 32x32→64 的乘法，用 _mm_mul_epu32 分奇偶两路取高 32 位再右移 6。
+inline __m128i div1000_epi32(__m128i x) {
+    const __m128i M = _mm_set1_epi32(0x10624DD3);
+    const __m128i even = _mm_mul_epu32(x, M);                   // x0*M, x2*M（64 位结果）
+    const __m128i odd = _mm_mul_epu32(_mm_srli_si128(x, 4), M); // x1*M, x3*M
+    const __m128i eh = _mm_shuffle_epi32(even, _MM_SHUFFLE(3, 1, 3, 1)); // [x0hi, x2hi, ...]
+    const __m128i oh = _mm_shuffle_epi32(odd, _MM_SHUFFLE(3, 1, 3, 1));  // [x1hi, x3hi, ...]
+    return _mm_srli_epi32(_mm_unpacklo_epi32(eh, oh), 6); // [x0hi, x1hi, x2hi, x3hi] >> 6
+}
+
+// 8 个 BGRA 像素（32 字节）→ 两组各 4 个灰度 int32。
+// 通道系数按插值后的 words 布局 [B,G,R,A] 排：B*114 + G*587 + R*299 + A*0，
+// pmaddwd 一次把相邻两通道的乘加做完，再把半对相加 + 取偶数位拼成连续 4 像素。
+inline void gray8_from_bgra(const unsigned char *psrc, __m128i &g0, __m128i &g1) {
+    const __m128i z = _mm_setzero_si128();
+    const __m128i coeff = _mm_set_epi16(0, 299, 587, 114, 0, 299, 587, 114);
+    const __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i *>(psrc));
+    const __m128i b = _mm_loadu_si128(reinterpret_cast<const __m128i *>(psrc + 16));
+    __m128i t0 = _mm_madd_epi16(_mm_unpacklo_epi8(a, z), coeff); // px0,px1
+    __m128i t1 = _mm_madd_epi16(_mm_unpackhi_epi8(a, z), coeff); // px2,px3
+    __m128i t2 = _mm_madd_epi16(_mm_unpacklo_epi8(b, z), coeff); // px4,px5
+    __m128i t3 = _mm_madd_epi16(_mm_unpackhi_epi8(b, z), coeff); // px6,px7
+    // 每组内是 [B*114+G*587, R*299, B*114+G*587, R*299]，相邻两项相加得完整分子
+    t0 = _mm_add_epi32(t0, _mm_shuffle_epi32(t0, _MM_SHUFFLE(2, 3, 0, 1)));
+    t1 = _mm_add_epi32(t1, _mm_shuffle_epi32(t1, _MM_SHUFFLE(2, 3, 0, 1)));
+    t2 = _mm_add_epi32(t2, _mm_shuffle_epi32(t2, _MM_SHUFFLE(2, 3, 0, 1)));
+    t3 = _mm_add_epi32(t3, _mm_shuffle_epi32(t3, _MM_SHUFFLE(2, 3, 0, 1)));
+    // 此时每个 t 是 [p,p,q,q]，取各自的 0/2 位拼成 [p0,p1,p2,p3]
+    g0 = _mm_castps_si128(_mm_shuffle_ps(_mm_castsi128_ps(t0), _mm_castsi128_ps(t1), _MM_SHUFFLE(2, 0, 2, 0)));
+    g1 = _mm_castps_si128(_mm_shuffle_ps(_mm_castsi128_ps(t2), _mm_castsi128_ps(t3), _MM_SHUFFLE(2, 0, 2, 0)));
+    const __m128i r500 = _mm_set1_epi32(500);
+    g0 = div1000_epi32(_mm_add_epi32(g0, r500));
+    g1 = div1000_epi32(_mm_add_epi32(g1, r500));
+}
+} // namespace
+
 // 单趟算出灰度图 + 积分图。
 // 数学上 record_sum 的递推式 S[i][j] = S[i-1][j] + S[i][j-1] - S[i-1][j-1] + v
 // 等价于"先把第 i-1 行做行内前缀和后，再与上一行同列叠加"：设 run(j) = sum_{k<j} v[k]，
 // 则 S[i][j+1] = S[i-1][j+1] + run(j) 恰好等于上式（因为 S[i][j] = S[i-1][j] + run(j-1)）。
 // 于是每行只需一次线性扫描，且去掉了模板函数 at<T> 每次乘加算下标的开销。
 // 灰度公式与 Image::fromImage4 完全一致（R*299 + G*587 + B*114 + 500）/1000，逐位相同。
+//
+// SSE2 快路径（2026-12-13 perf4）：灰度转换与积分图在**同一次**遍历里做 —— 若先 SIMD 算灰度
+// 写盘、再扫一遍做前缀和，等于多付一整趟 1.44M 字节的读写，收益会被吃掉。所以这里一次
+// 处理 8 像素：pmaddwd 出灰度 → 打包写 _gray 低位 → 组内前缀和叠 prev 写 _sum。
 void ImageSearchAlgorithms::build_gray_and_sum(const Image &src4) {
     const int w = src4.width;
     const int h = src4.height;
@@ -1840,7 +1891,32 @@ void ImageSearchAlgorithms::build_gray_and_sum(const Image &src4) {
     const unsigned char *psrc = src4.pdata;
     for (int y = 0; y < h; ++y) {
         int run = 0;
-        for (int x = 0; x < w; ++x) {
+        int x = 0;
+        // 主段：一次 8 像素。psrc / grow / cur 的下标语义与标量式逐位一致。
+        for (; x + 8 <= w; x += 8) {
+            __m128i g0, g1;
+            gray8_from_bgra(psrc, g0, g1);
+            psrc += 32;
+            // 灰度图：两组 int32 打包成 8 个 uint8 一次写
+            const __m128i p16 = _mm_packs_epi32(g0, g1);
+            _mm_storel_epi64(reinterpret_cast<__m128i *>(grow + x), _mm_packus_epi16(p16, p16));
+            // 积分图第一组：cur[x+1..x+4] = prev[同列] + run(块前) + 组内前缀和
+            __m128i pfx = prefix_sum4(g0);
+            __m128i acc = _mm_add_epi32(
+                _mm_set1_epi32(run),
+                _mm_add_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i *>(prev + x + 1)), pfx));
+            _mm_storeu_si128(reinterpret_cast<__m128i *>(cur + x + 1), acc);
+            run += _mm_cvtsi128_si32(_mm_shuffle_epi32(pfx, 0xFF)); // 组内 4 像素之和
+            // 第二组：run 已含前 4 像素，直接接着累
+            pfx = prefix_sum4(g1);
+            acc = _mm_add_epi32(
+                _mm_set1_epi32(run),
+                _mm_add_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i *>(prev + x + 5)), pfx));
+            _mm_storeu_si128(reinterpret_cast<__m128i *>(cur + x + 5), acc);
+            run += _mm_cvtsi128_si32(_mm_shuffle_epi32(pfx, 0xFF));
+        }
+        // 行尾不足 8 像素：标量补扫（与原实现逐位一致，含 /1000 的整数除法语义）
+        for (; x < w; ++x) {
             const unsigned int v =
                 static_cast<unsigned int>((psrc[2] * 299 + psrc[1] * 587 + psrc[0] * 114 + 500) / 1000);
             psrc += 4;
