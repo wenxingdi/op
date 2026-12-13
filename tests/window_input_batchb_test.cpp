@@ -362,12 +362,39 @@ struct MouseAccelRestorer {
 
 } // namespace
 
+namespace {
+
+// 进程内 SPI_SETMOUSE 自检：把「本进程能不能改系统指针设置」与「OP 实现对不对」分开。
+// 只在 OP 调用失败的分支里用，且**把读到的原值写回**，因此即使成功也不改变实际配置。
+// 背景（2026-12-13）：这两条用例长期 SKIP，原因一直写作"本机 SPI_SETMOUSE 被拒绝"，
+// 但同机 python 进程调 SPI_SETMOUSE 是成功的 —— 说明是进程环境（沙箱/窗口站）差异，
+// 不是 OP 实现缺陷。有了这个自检，下次环境变化能一眼分清是哪种。
+bool ProcessCanSetMouseParams(std::string *detail) {
+    int original[3] = {0, 0, 0};
+    if (::SystemParametersInfoW(SPI_GETMOUSE, 0, original, 0) == FALSE) {
+        *detail = "SPI_GETMOUSE 就失败了";
+        return false;
+    }
+    const BOOL ok = ::SystemParametersInfoW(SPI_SETMOUSE, 0, original,
+                                            SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
+    const DWORD err = ::GetLastError();
+    if (ok == FALSE)
+        *detail = "同进程直接 SPI_SETMOUSE(原值写回) 也失败 err=" + std::to_string(err);
+    return ok != FALSE;
+}
+
+} // namespace
+
 TEST(InputApiBatchBTest, DisableActuallyTurnsAccelerationOff) {
     MouseAccelRestorer restorer;
     CApiHandle api;
 
-    if (OpEnableMouseAccuracy(api, 1) != 1)
-        GTEST_SKIP() << "本机 SPI_SETMOUSE 被拒绝（权限/组策略），环境项跳过";
+    const int enable_ret = OpEnableMouseAccuracy(api, 1);
+    if (enable_ret != 1) {
+        std::string detail;
+        ProcessCanSetMouseParams(&detail);
+        GTEST_SKIP() << "OpEnableMouseAccuracy(1)=" << enable_ret << "；" << detail;
+    }
 
     BOOL accel[3] = {TRUE, TRUE, TRUE};
     ASSERT_NE(0, ::SystemParametersInfoW(SPI_GETMOUSE, 0, accel, 0));
@@ -388,8 +415,12 @@ TEST(InputApiBatchBTest, RestoreBringsBackOriginalSettings) {
     MouseAccelRestorer restorer;
     CApiHandle api;
 
-    if (OpEnableMouseAccuracy(api, 1) != 1)
-        GTEST_SKIP() << "本机 SPI_SETMOUSE 被拒绝（权限/组策略），环境项跳过";
+    const int enable_ret = OpEnableMouseAccuracy(api, 1);
+    if (enable_ret != 1) {
+        std::string detail;
+        ProcessCanSetMouseParams(&detail);
+        GTEST_SKIP() << "OpEnableMouseAccuracy(1)=" << enable_ret << "；" << detail;
+    }
     ASSERT_EQ(1, OpEnableMouseAccuracy(api, 0));
 
     BOOL accel[3] = {FALSE, FALSE, FALSE};

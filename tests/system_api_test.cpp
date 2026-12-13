@@ -330,6 +330,59 @@ TEST_F(SystemApiTest, HighRiskApisRejectInvalidArgumentsWithoutSideEffects) {
     EXPECT_EQ(ret, 0);
 }
 
+// 电源 / 屏保类（批 C）：唯一副作用是 SetThreadExecutionState，**仅对当前线程生效**、
+// 线程结束自动恢复，因此可以真跑而不污染机器。
+//
+// 可观测性的硬限制说清楚：Windows 没有「查询当前线程 execution state」的 API，
+// 所以无法断言"显示器真的不休眠了"。这里只断言 ① 调用成功（Win32 返非 0）
+// ② 幂等（连调两次都成功，排除"只有首次生效"的实现）
+// ③ 恢复路径可用（EnablePowerSave 之后还能重新 Disable）。
+// 要证明实现真的调到了 SetThreadExecutionState、而不是恒返回 1，
+// 只能靠变异自查：把实现里的 `!= 0 ? 1L : 0L` 改成常量 0，本用例必须变红。
+TEST_F(SystemApiTest, PowerAndScreenSaveTogglesSucceedAndRestore) {
+    int ret = -1;
+    EXPECT_EQ(OpDisablePowerSave(handle, &ret), 1);
+    EXPECT_EQ(ret, 1);
+    EXPECT_EQ(OpDisablePowerSave(handle, &ret), 1) << "第二次调用必须同样成功（幂等）";
+    EXPECT_EQ(ret, 1);
+
+    EXPECT_EQ(OpDisableScreenSave(handle, &ret), 1);
+    EXPECT_EQ(ret, 1);
+
+    EXPECT_EQ(OpDisableCloseDisplayAndSleep(handle, &ret), 1);
+    EXPECT_EQ(ret, 1);
+
+    // 恢复系统默认节能行为，不把"永不休眠"留给同线程后续用例
+    EXPECT_EQ(OpEnablePowerSave(handle, &ret), 1);
+    EXPECT_EQ(ret, 1);
+
+    // 恢复后再关仍可用：证明 EnablePowerSave 没把线程弄进不可再用状态
+    EXPECT_EQ(OpDisableScreenSave(handle, &ret), 1);
+    EXPECT_EQ(ret, 1);
+    EXPECT_EQ(OpEnablePowerSave(handle, &ret), 1);
+    EXPECT_EQ(ret, 1);
+}
+
+// 失败路径反向断言：null handle 必须 fail-closed（返回 0 且把 out 清成 0），
+// 不能因为函数体只是一句 Win32 调用就绕过了句柄校验去改系统状态。
+TEST_F(SystemApiTest, PowerApisFailClosedOnNullHandle) {
+    int ret = 123;
+    EXPECT_EQ(OpDisablePowerSave(nullptr, &ret), 0);
+    EXPECT_EQ(ret, 0);
+
+    ret = 123;
+    EXPECT_EQ(OpDisableScreenSave(nullptr, &ret), 0);
+    EXPECT_EQ(ret, 0);
+
+    ret = 123;
+    EXPECT_EQ(OpDisableCloseDisplayAndSleep(nullptr, &ret), 0);
+    EXPECT_EQ(ret, 0);
+
+    ret = 123;
+    EXPECT_EQ(OpEnablePowerSave(nullptr, &ret), 0);
+    EXPECT_EQ(ret, 0);
+}
+
 // ExitOs valid types and SetUAC valid values are deliberately not executed: they can alter the machine.
 TEST(SystemApiHighRiskIsCallableButSkipped, ExitOsAndSetUACAreNotExecuted) {
     GTEST_SKIP() << "Valid ExitOs/SetUAC calls have real machine-wide effects; invalid-argument paths are tested above";

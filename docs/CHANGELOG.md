@@ -3,6 +3,45 @@
 > 基线：上游 0.4.8.3（6d6b285，2026-07-07）。以下为本仓库自有迭代记录。
 > 位置：`docs/CHANGELOG.md`（已纳入版本库，每次 fix/feat 提交后追加）；`doc2/CHANGELOG.md` 为历史副本（doc2/ 在 .gitignore）。
 
+### 2026-12-13 test：批 A–F 的 81 个新 API 覆盖矩阵复核，补 4 个缺口 + 更正一条误判
+
+对 `docs/2026-12/dx缺口补齐_批A-F_20261211.md` 记录的 81 个新增 C 导出做逐 API 覆盖核对。
+名单从 `git diff aef9173 f6834da -- include/op_c_api.h` 抽 `+OP_C_API` 得到，恰好 81 条。
+
+结论：**78 / 78 有效覆盖，0 缺口**。差的 3 个是 `463f0f6` 主动删除的字体平滑三件
+（`OpCheckFontSmooth` / `OpSetFontSmooth` / `OpCheckFontSmoothType`）——宿主拒绝
+`SPI_SETFONTSMOOTHING`，且整合前 474 导出中本无这三个，属"为兼容而造"，不该计入分母。
+
+新增 `scripts/probes/gen_api_matrix.py`：按 `TEST(Fixture, Name) {` 切块，把 API 命中
+定位到**具体用例**而不是文件。匹配规则两处收紧，都来自实际踩到的假证据：
+Python 侧只认裸名 `OpFoo`（`.OpenProcess(` / `.FindWindow(` 会命中 Win32 同名调用，
+`OpOpenProcess` 一开始虚假命中 8 个探针文件）；门面写法只在 C++ 侧启用。
+
+补的 4 个缺口全是批 C 的电源/屏保类（`OpDisablePowerSave` / `OpDisableScreenSave` /
+`OpDisableCloseDisplayAndSleep` / `OpEnablePowerSave`）。长期没写用例的顾虑是"改系统电源
+设置影响机器"，但这个顾虑不成立：`SetThreadExecutionState` 是 per-thread、线程结束自动恢复。
+新增两条用例（`system_api_test.cpp`）：幂等 + 恢复路径可用的成功路径，以及 null handle 的
+fail-closed 路径。**可观测性限制如实记录**：Windows 没有查询线程 execution state 的 API，
+只能断言调用成功/幂等/可恢复，无法断言"显示器真的不休眠"；证明实现真调到了 Win32 只能靠
+变异自查——把实现改成 `set_result(ret, 0L)` 后成功路径用例变红、fail-closed 用例保持绿，
+已实测并还原。
+
+**更正一条长期误判**：`InputApiBatchBTest.DisableActuallyTurnsAccelerationOff` 与
+`RestoreBringsBackOriginalSettings` 一直 SKIP，理由写作"本机 SPI_SETMOUSE 被拒绝"。
+独立探针实测：系统允许改（`SPI_GETMOUSE [6,10,1]` → `SPI_SETMOUSE({0,0,0})` 成功并已还原）、
+ctypes 独立进程调 `OpEnableMouseAccuracy(1)` 返回 1，但 **op_test 进程内返回 0，且同进程
+直接调 `SPI_SETMOUSE` 同样 FALSE**。即：实现正确、SKIP 成立，真因是 op_test.exe 的进程
+环境（沙箱/窗口站）。已在两处 SKIP 分支加 `ProcessCanSetMouseParams()` 自检（写回读到的
+原值，零副作用），把进程级证据打进 SKIP 消息。
+
+回归：**959 用例 / 925 PASS / 2 FAILED**（新增 2 条；FAILED 集合与基线一致：
+`FileApiTest.ExistsCreateDeleteFolder` 既存红项 + `HookCaptureTest` 宿主 DirectInput 环境项）。
+报告见 `docs/2026-12/批A-F_81API端到端矩阵_20261213.md`。
+
+⚠ 变异自查这次栽过一次：改完 libop 不 `cp` `tests/op_x64.dll`，用例照样绿——
+测的是旧 DLL。**这条铁律再确认一次**：改 libop 后不同步 `tests/` 下的 DLL，
+一切"改坏了还是绿"的结论都不可信。
+
 ### 2026-12-13 perf：`bgr2binary` 改 SSE2 逐块二值化，全屏二值化 −44%
 
 `bgr2binary` 是 `FindColorBlock` / `FindColorBlockEx` / OCR 二值化的公共底座，
