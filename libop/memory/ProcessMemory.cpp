@@ -1248,25 +1248,38 @@ std::wstring ProcessMemory::RemoteModuleExportAddr(HWND hwnd, const wstring &mod
     if (!prepare_process(hwnd))
         return L"";
 
+    // 模块名口径（两条路径共用，必须一致）：省略扩展名时按 **.dll** 补全。
+    //
+    // 为什么不直接依赖 loader 的"先 .dll 再 .exe"猜测：
+    //   ① 远程分支走 BlackBone 的模块表，是**精确名匹配**，不补后缀 —— 于是同一个 API
+    //      在 hwnd=0 与 hwnd!=0 时对同一入参给出不同结果（2026-12-13 实测：`kernel32`
+    //      远程返回空串，本进程正常）。
+    //   ② 更关键：BlackBone 在**同一 Process 实例**上，第一次 GetExport 失败之后，
+    //      紧接着用正确名字（`kernel32.dll`）重试**仍然失败**（黑盒现象，2026-12-13
+    //      实测两次都空）。所以"失败再补后缀重试"这种写法看起来对、实际完全无效，
+    //      只能在**首次查询前**一次拼对。
+    // 代价：exe 模块必须传全名（exe 带导出表本就罕见；op 需要解析的导出都在 dll 里）。
+    const wstring lookup = module.find(L'.') == wstring::npos ? module + L".dll" : module;
+
     if (!_hwnd) {
         // 本进程直接走 loader：GetModuleHandleW + GetProcAddress，不绕 BlackBone 的 PE 解析。
-        HMODULE mod = ::GetModuleHandleW(module.c_str());
+        HMODULE mod = ::GetModuleHandleW(lookup.c_str());
         if (!mod) {
-            setlog(L"RemoteModuleExportAddr: 本进程未加载模块 \"%s\"", module.c_str());
+            setlog(L"RemoteModuleExportAddr: 本进程未加载模块 \"%s\"", lookup.c_str());
             return L"";
         }
         FARPROC proc = ::GetProcAddress(mod, api.c_str());
         if (!proc) {
-            setlog(L"RemoteModuleExportAddr: 模块 \"%s\" 无导出 \"%hs\"", module.c_str(), api.c_str());
+            setlog(L"RemoteModuleExportAddr: 模块 \"%s\" 无导出 \"%hs\"", lookup.c_str(), api.c_str());
             return L"";
         }
         return toUpperHex(reinterpret_cast<uintptr_t>(proc));
     }
 
     // 远程：让 BlackBone 解析目标进程的导出表（转发导出会自动追到最终实现）。
-    auto exp = _active_proc->modules().GetExport(module, api.c_str());
+    auto exp = _active_proc->modules().GetExport(lookup, api.c_str());
     if (!exp || exp->procAddress == 0) {
-        setlog(L"RemoteModuleExportAddr: 目标进程无模块 \"%s\" 或导出 \"%hs\"", module.c_str(), api.c_str());
+        setlog(L"RemoteModuleExportAddr: 目标进程无模块 \"%s\" 或导出 \"%hs\"", lookup.c_str(), api.c_str());
         return L"";
     }
     return toUpperHex(static_cast<uintptr_t>(exp->procAddress));

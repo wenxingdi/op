@@ -3,6 +3,33 @@
 > 基线：上游 0.4.8.3（6d6b285，2026-07-07）。以下为本仓库自有迭代记录。
 > 位置：`docs/CHANGELOG.md`（已纳入版本库，每次 fix/feat 提交后追加）；`doc2/CHANGELOG.md` 为历史副本（doc2/ 在 .gitignore）。
 
+### 2026-12-13 fix：`OpGetRemoteApiAddress` 远程分支不认省略扩展名的模块名 + 补跨进程端到端
+
+批 E 审计遗留项「9 个 API 全在 `hwnd=0` 闭环」补齐时暴露：`OpGetRemoteApiAddress(hwnd, L"kernel32", ...)`
+在 `hwnd=0` 正常、`hwnd!=0` 返回**空串**。
+
+根因：本进程分支走 `GetModuleHandleW`（loader 语义，自动补 `.dll` / `.exe`），远程分支走
+BlackBone 的 `ProcessModules::GetExport`（模块表**精确名匹配**，不补后缀）—— 同一个 API 两条
+路径对同一入参给出不同结果。
+
+修复：模块名口径统一成"省略扩展名 ⇒ 补 `.dll`"，本进程与远程共用同一个 `lookup` 变量。
+
+⚠ 修复过程踩到的坑（写下来别再犯）：第一版写成"先查原名，失败再补 `.dll` 重试"，**实测完全无效** ——
+同一个 `Process` 实例上，第一次 `GetExport(L"kernel32")` 失败之后，紧接着
+`GetExport(L"kernel32.dll")` 仍然失败（BlackBone 内部状态被首次失败污染）。只能在**首次查询前**
+一次拼对。
+
+同轮新增 `tests/memory_remote_test.cpp`（7 条）+ `plain_carrier.exe --memmark`（64KB 已知布局靶页）
++ `--marker`（命令行标记），把搜索类 / 虚拟内存 / 释放 / 命令行 / PE 导出解析的**远程分支**
+全部做了端到端。变异自查（忽略 `hwnd` 的导出解析、`QueryCommandLine` 短路）均被抓。
+
+另一个必须记住的判据陷阱：**系统 DLL 跨进程共享基址** —— 本机实测本进程与目标进程的
+`kernel32!GetProcAddress` 同为 `0x7FFCB75EA310`，所以"远程地址 != 本地地址"这条判据对系统 DLL
+**完全没有区分力**。要证明"真的读了目标进程"，只能用目标进程**自有**模块的导出（载体 exe 的
+`OpCarrierMarkerExport`）—— `op_test` 进程没加载它，忽略 `hwnd` 的实现只能返回空。
+
+报告：`docs/2026-12/批E_跨进程载体补齐_20261213.md`
+
 ### 2026-12-13 fix：`FindData` 系搜索真正遵守 `step`（此前 `step` 参数完全无效）
 
 批 E 断言强度审计（变异自查）发现：`FindIntRespectsStepAndCount` 里三处种入全在

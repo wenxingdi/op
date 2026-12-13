@@ -238,6 +238,10 @@ set(OP_TEST_SOURCES
   # （VirtualQueryEx/FreeProcessMemory/RemoteApiAddress/CommandLine/OpenProcess）。
   # 搜索类断言全部"种进自建 VirtualAlloc 页 + 命中地址精确相等 + 改值必须搜不到"。
   "memory_typo_test.cpp"
+  # 批次 E 遗留补齐（2026-12-13）：上面 9 个 API 的**跨进程**分支端到端。
+  # 靶子 = plain_carrier.exe --memmark 自报的 64KB「已知布局」靶页（布局契约见
+  # scripts/plain_carrier.cpp 顶部，期望值在测试侧独立硬编码）。
+  "memory_remote_test.cpp"
   # P2 第二十三批（2026-10-15）：图像变换 OpCvRotate/OpCvFlip，非对称小图四角像素级断言。
   "cv_transform_test.cpp"
   # P2 第二十四批（2026-10-16）：卡屏检测 OpIsDisplayDead，动画窗口建在工作线程泵消息。
