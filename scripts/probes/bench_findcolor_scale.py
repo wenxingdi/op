@@ -40,12 +40,32 @@ def bmp32(width, height, pixels):
     return bytes(data)
 
 
-def make_image(hit_at=None, hit_points=()):
+def make_image(hit_at=None, hit_points=(), hit_rgb=HIT_RGB):
     px = bytearray(bytes(BG) * (W * H))
-    r, g, b = (int(HIT_RGB[i:i + 2], 16) for i in (0, 2, 4))
+    r, g, b = (int(hit_rgb[i:i + 2], 16) for i in (0, 2, 4))
     marks = list(hit_points) + ([hit_at] if hit_at is not None else [])
     for x, y in marks:
         # BMP 正高度 = bottom-up：图像第 y 行落在数组第 H-1-y 行
+        pos = ((H - 1 - y) * W + x) * 4
+        px[pos:pos + 4] = bytes((b, g, r, 0xFF))
+    return bmp32(W, H, px)
+
+
+# 每个 dir 的"最坏命中点"：扫描序最后一个才轮到的角。四角各放一种颜色，
+# 查对应颜色就只有该点命中，等价于各 dir 单独一张单点图。
+CORNERS = [
+    # (dir, rgb, (x, y), 说明)
+    (0, "E13752", (W - 1, H - 1), "y↑x↑ 扫到最后"),
+    (1, "52E137", (W - 1, 0), "y↓x↑ 扫到最后"),
+    (2, "3752E1", (0, H - 1), "y↑x↓ 扫到最后"),
+    (3, "E1D752", (0, 0), "y↓x↓ 扫到最后"),
+]
+
+
+def make_corners_image():
+    px = bytearray(bytes(BG) * (W * H))
+    for _dir, rgb, (x, y), _note in CORNERS:
+        r, g, b = (int(rgb[i:i + 2], 16) for i in (0, 2, 4))
         pos = ((H - 1 - y) * W + x) * 4
         px[pos:pos + 4] = bytes((b, g, r, 0xFF))
     return bmp32(W, H, px)
@@ -103,42 +123,41 @@ def main():
     report = {"dll": str(args.dll.resolve()), "size": f"{W}x{H}",
               "iterations": args.iterations, "results": {}}
     try:
+        # 场景 -> (图, {dir: 目标色})
+        # miss：全图无命中，四个 dir 扫的像素数完全相同，最能干净对比各方向的开销。
+        # hit_worst：四角各一种颜色，每个 dir 只查"自己最后才扫到的那个角"，都是最坏情况。
+        corners = {d: rgb for d, rgb, _pt, _n in CORNERS}
+        corners_xy = {d: pt for d, _rgb, pt, _n in CORNERS}
         cases = {
-            # 全图无命中：必须扫完整个图像
-            "miss": make_image(),
-            # 唯一命中在最后一个像素（行主序最坏情况）
-            "hit_last": make_image(hit_at=(W - 1, H - 1)),
+            "miss": (make_image(), {d: MISS_RGB for d in (0, 1, 2, 3)}),
+            "hit_worst": (make_corners_image(), corners),
         }
-        for name, data in cases.items():
+        for name, (data, targets) in cases.items():
             buf = C.create_string_buffer(data)
             image = lib.load(lib.handle, buf, len(data))
             if not image:
                 raise RuntimeError("OpLoadImageBmp failed: " + name)
             try:
-                target = MISS_RGB if name == "miss" else HIT_RGB
                 x, y = C.c_int(-999), C.c_int(-999)
                 entry = {}
-                entry["find_color_dir0"] = bench(
-                    lambda: lib.color(lib.handle, image, 0, 0, 0, 0, target, 1.0, 0,
-                                      C.byref(x), C.byref(y)), args.iterations)
-                entry["find_color_dir3"] = bench(
-                    lambda: lib.color(lib.handle, image, 0, 0, 0, 0, target, 1.0, 3,
-                                      C.byref(x), C.byref(y)), args.iterations)
-                entry["find_color_ex_dir0"] = bench(
-                    lambda: lib.color_ex(lib.handle, image, 0, 0, 0, 0, target, 1.0, 0),
-                    args.iterations)
-                entry["color_count"] = bench(
-                    lambda: lib.count(lib.handle, image, 0, 0, 0, 0, target, 1.0),
-                    args.iterations)
-                # 结果自检：命中断言坐标，miss 断言 0
+                for d in (0, 1, 2, 3):
+                    target = targets[d]
+                    entry[f"find_color_dir{d}"] = bench(
+                        lambda t=target, dd=d: lib.color(lib.handle, image, 0, 0, 0, 0, t, 1.0, dd,
+                                                         C.byref(x), C.byref(y)), args.iterations)
+                # 结果自检：miss 断言 0；hit_worst 每个 dir 必须命中自己那个角
+                for d in (0, 1, 2, 3):
+                    target = targets[d]
+                    ret = lib.color(lib.handle, image, 0, 0, 0, 0, target, 1.0, d,
+                                    C.byref(x), C.byref(y))
+                    if name == "miss":
+                        assert ret == 0, f"miss case dir={d} returned hit"
+                    else:
+                        assert ret == 1 and (x.value, y.value) == corners_xy[d], \
+                            f"hit_worst dir={d} wrong coords {x.value},{y.value} != {corners_xy[d]}"
                 if name == "miss":
-                    assert lib.color(lib.handle, image, 0, 0, 0, 0, target, 1.0, 0,
-                                     C.byref(x), C.byref(y)) == 0, "miss case returned hit"
-                    assert lib.count(lib.handle, image, 0, 0, 0, 0, target, 1.0) == 0, "miss count != 0"
-                else:
-                    assert lib.color(lib.handle, image, 0, 0, 0, 0, target, 1.0, 0,
-                                     C.byref(x), C.byref(y)) == 1 and (x.value, y.value) == (W - 1, H - 1), \
-                        f"hit_last wrong coords {x.value},{y.value}"
+                    assert lib.count(lib.handle, image, 0, 0, 0, 0, targets[0], 1.0) == 0, \
+                        "miss count != 0"
                 report["results"][name] = entry
             finally:
                 lib.free(lib.handle, image)

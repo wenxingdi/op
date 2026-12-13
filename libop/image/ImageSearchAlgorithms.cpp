@@ -581,60 +581,78 @@ long ImageSearchAlgorithms::FindColor(vector<color_df_t> &colors, double sim, in
     const auto prepared_colors = prepared_color_dfs(colors, sim);
     rect_t range(0, 0, _src.width, _src.height);
     // 按扫描方向优先返回最靠前的坐标；同一点再按颜色列表顺序匹配。
-    // SSE2 快路径（2026-12-11 opt2）：dir=0/1/2/3 是"按行扫"方向，
-    // 内层 j 循环一次处理 4 像素；dir=5/6/7/8 是"按列扫"，内层是 i，
-    // 像素不连续，走标量。dir=4 中心扫也走标量。
+    // SSE2 快路径：dir=0..3 都是"按行扫"，相邻 4 个像素在内存里连续，一次判完；
+    // dir=5..8 是"按列扫"（内层是 i，像素不连续）、dir=4 是中心扩散，一律走标量。
     const int ndir = normalize_dir(dir);
-    // 2026-12-11 修正：只对 dir=0（行升序、列升序）启用 4 像素快路径。
-    // dir=1/2/3 是反向行/列序，4 像素块的内部顺序与标量逐点顺序不一致，
-    // 会改变「最靠前命中点」的返回值（ImageColorTest.FindColorHonorsAllDirections 回归），
-    // dir=4 中心扩散、5..8 列优先同理。这些方向一律走下面的标量扫描。
-    const bool row_major = (ndir == 0);
+    // 2026-12-13：dir=1/2/3 纳入快路径。此前只放行 dir=0，原因是块内固定"取最低命中位"，
+    // 对 x 递减的 dir=2/3 会先返回块内右侧像素，与标量扫描序相反。现在按 ndir 分别决定
+    // 行序、行内序与块内展开方向（x 升取最低位、x 降取最高位），逐点顺序与
+    // for_each_scan_point 完全一致（由 ImageColorTest.FindColorHonorsAllDirections 钉住 dir=0..8）。
+    const bool row_major = (ndir <= 3);
     const int nc = static_cast<int>(prepared_colors.size());
     if (row_major && nc > 0 && nc <= 8) {
         std::vector<simd_color_df> sv;
         sv.reserve(nc);
         for (const auto &it : prepared_colors)
             sv.emplace_back(it);
-        for (int i = (ndir == 0 || ndir == 2) ? 0 : _src.height - 1;
-             (ndir == 0 || ndir == 2) ? i < _src.height : i >= 0;
-             (ndir == 0 || ndir == 2) ? ++i : --i) {
+        const bool y_asc = (ndir == 0 || ndir == 2); // 行序：0/2 由上到下，1/3 由下到上
+        const bool x_asc = (ndir == 0 || ndir == 1); // 行内序：0/1 左→右，2/3 右→左
+        // x 升/降分成两个循环体（编译期特化）：dir=0 是最常用方向，任何多出来的
+        // 运行期条件都会让它比原来的专用循环慢（实测重构合并版 +8~25%）。
+        for (int i = y_asc ? 0 : _src.height - 1;
+             y_asc ? i < _src.height : i >= 0;
+             y_asc ? ++i : --i) {
             const unsigned int *row = _src.ptr<unsigned int>(i);
             const int w = _src.width;
-            const int jend = (ndir == 0 || ndir == 2) ? w : -1;
-            const int jstep = (ndir == 0 || ndir == 2) ? 4 : -4;
-            // 按 4 像素步进，尾部标量兜底
-            for (int j = (ndir == 0 || ndir == 2) ? 0 : w - 1;
-                 (ndir == 0 || ndir == 2) ? j < w : j >= 0;
-                 (ndir == 0 || ndir == 2) ? j += 4 : j -= 4) {
-                // 对齐：_mm_loadu 不要求对齐，但跨边界时 j+4>w 要回退标量
-                if ((ndir == 0 || ndir == 2) && j + 4 > w) {
-                    for (int k = j; k < w; ++k) {
-                        for (const auto &it : sv) {
-                            const color_t &px = reinterpret_cast<const color_t *>(row)[k];
-                            if (IN_RANGE(px, it.scalar_color, it.scalar_df)) {
-                                x = k + _x1 + _dx;
-                                y = i + _y1 + _dy;
-                                return 1;
-                            }
-                        }
-                    }
-                    break;
-                }
-                int any = 0;
-                for (const auto &it : sv) {
-                    int m = color_range_mask4(row + j, it.color, it.df);
-                    any |= m;
-                }
-                if (any) {
-                    // 取最低位
-                    int k = 0;
+            if (x_asc) {
+                int j = 0;
+                for (; j + 4 <= w; j += 4) {
+                    int any = 0;
+                    for (const auto &it : sv)
+                        any |= color_range_mask4(row + j, it.color, it.df);
+                    if (!any)
+                        continue;
+                    int k = 0; // 取最低命中位 = 块内最靠左
                     while (!((any >> k) & 1))
                         ++k;
                     x = j + k + _x1 + _dx;
                     y = i + _y1 + _dy;
                     return 1;
                 }
+                for (int k = j; k < w; ++k) // 行尾不足 4 像素，按扫描序标量补扫
+                    for (const auto &it : sv) {
+                        const color_t &px = reinterpret_cast<const color_t *>(row)[k];
+                        if (IN_RANGE(px, it.scalar_color, it.scalar_df)) {
+                            x = k + _x1 + _dx;
+                            y = i + _y1 + _dy;
+                            return 1;
+                        }
+                    }
+            } else {
+                int j = w - 1;
+                for (; j >= 3; j -= 4) {
+                    const int base = j - 3; // 块首（最小 x），块内扫描序是 base+3 → base
+                    int any = 0;
+                    for (const auto &it : sv)
+                        any |= color_range_mask4(row + base, it.color, it.df);
+                    if (!any)
+                        continue;
+                    int k = 3; // 取最高命中位 = 块内最靠右
+                    while (!((any >> k) & 1))
+                        --k;
+                    x = base + k + _x1 + _dx;
+                    y = i + _y1 + _dy;
+                    return 1;
+                }
+                for (int k = j; k >= 0; --k) // 行首不足 4 像素，按扫描序标量补扫
+                    for (const auto &it : sv) {
+                        const color_t &px = reinterpret_cast<const color_t *>(row)[k];
+                        if (IN_RANGE(px, it.scalar_color, it.scalar_df)) {
+                            x = k + _x1 + _dx;
+                            y = i + _y1 + _dy;
+                            return 1;
+                        }
+                    }
             }
         }
         x = y = -1;
@@ -1321,24 +1339,6 @@ long ImageSearchAlgorithms::FindPicExTh(std::vector<PicMatchTemplate *> &pics, c
     return sort_and_limit_point_desc(vpd, dir, _max_return_obj_ct, resultRange);
 }
 
-long ImageSearchAlgorithms::FindColorBlock(long count, long height, long width, long &x, long &y) {
-    x = y = -1;
-    if (_binary.empty() || count <= 0 || height <= 0 || width <= 0 || height > _binary.height || width > _binary.width)
-        return 0;
-
-    record_sum(_binary);
-    for (int i = 0; i <= _binary.height - height; ++i) {
-        for (int j = 0; j <= _binary.width - width; ++j) {
-            if (region_sum(j, i, j + width, i + height) >= count) {
-                x = j + _x1 + _dx;
-                y = i + _y1 + _dy;
-                return 1;
-            }
-        }
-    }
-    return 0;
-}
-
 namespace {
 
 // 十进制追加到 wstring：与 std::to_wstring(int) 输出逐字相同（含负号；INT_MIN 经无符号取反
@@ -1400,6 +1400,32 @@ void scan_block_windows(const Image &sum, int img_w, int img_h, int bw, int bh, 
 }
 
 } // namespace
+
+long ImageSearchAlgorithms::FindColorBlock(long count, long height, long width, long &x, long &y) {
+    x = y = -1;
+    if (_binary.empty() || count <= 0 || height <= 0 || width <= 0 || height > _binary.height || width > _binary.width)
+        return 0;
+    // 窗口内最多 width*height 个命中像素，count 超过它不可能达标（原实现会白扫整个图像）。
+    if (count > static_cast<long>(width) * static_cast<long>(height))
+        return 0;
+
+    record_sum(_binary);
+    int hit_j = -1, hit_i = -1;
+    // 2026-12-13：改用与 FindColorBlockEx 共用的积分图 SSE2 扫描（一次判 4 个相邻窗口）。
+    // scan_block_windows 的遍历顺序就是「i 升序、j 升序」，且判据同为「窗口和 >= count」，
+    // 所以"扫描序最靠前的窗口"与原裸 region_sum 版本一致；取到第一个即停。
+    scan_block_windows(_sum, _binary.width, _binary.height, static_cast<int>(width),
+                       static_cast<int>(height), static_cast<int>(count), [&](int j, int i) {
+                           hit_j = j;
+                           hit_i = i;
+                           return false;
+                       });
+    if (hit_j < 0)
+        return 0;
+    x = hit_j + _x1 + _dx;
+    y = hit_i + _y1 + _dy;
+    return 1;
+}
 
 long ImageSearchAlgorithms::FindColorBlockEx(long count, long height, long width, std::wstring &retstr) {
     retstr.clear();

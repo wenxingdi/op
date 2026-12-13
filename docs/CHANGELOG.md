@@ -3,6 +3,63 @@
 > 基线：上游 0.4.8.3（6d6b285，2026-07-07）。以下为本仓库自有迭代记录。
 > 位置：`docs/CHANGELOG.md`（已纳入版本库，每次 fix/feat 提交后追加）；`doc2/CHANGELOG.md` 为历史副本（doc2/ 在 .gitignore）。
 
+### 2026-12-13 perf：`FindColor` 的 dir=1/2/3 纳入 SSE2，各方向 2.0→0.6ms
+
+`FindColor` 的 4 像素快路径原本只放行 `dir=0`。原因是块内固定"取最低命中位"，
+对 `x` 递减的 dir=2/3 会先返回块内**右侧**像素，与 `for_each_scan_point` 的扫描序相反；
+dir=1/3 还要反向走行。于是这三个方向一直走标量（1600×900 全扫约 1.9~2.5ms）。
+
+方向其实只由三个独立开关决定，与"能不能用 SIMD"无关：
+
+| dir | 行序 | 行内序 | 块内取位 |
+|---|---|---|---|
+| 0 | 上→下 | 左→右 | 最低位 |
+| 1 | 下→上 | 左→右 | 最低位 |
+| 2 | 上→下 | 右→左 | 最高位 |
+| 3 | 下→上 | 右→左 | 最高位 |
+
+改动后 `row_major = (ndir <= 3)`，行序/行内序各按一个 bool 决定，块首 `base` 与展开方向随之切换。
+`dir=5..8`（列优先，内层是 i、像素不连续）与 `dir=4`（中心扩散）仍走标量。
+
+**x 升 / x 降写成两个独立循环体**，不是运行期条件合并版——合并版实测让 dir=0（最常用方向）
+**+8~25%**，因为多出来的 `x_asc ? … : …` 破坏了原专用循环的紧凑性。特化后 dir=0 回基线。
+
+实测（`scripts/probes/bench_findcolor_ab.py`，同进程 ABAB 交替，15 轮 × 11 次，1600×900）：
+
+| 场景 | dir=0 | dir=1 | dir=2 | dir=3 |
+|---|---:|---:|---:|---:|
+| miss（全扫）改前 | 0.64 ms | 2.13 ms | 2.04 ms | 1.97 ms |
+| miss 改后 | 0.73 ms | **0.77 ms（−64%）** | **0.60 ms（−70%）** | **0.60 ms（−68%）** |
+| hit_worst 改前 | 0.63 ms | 1.98 ms | 2.24 ms | 2.39 ms |
+| hit_worst 改后 | 0.66 ms | **0.66 ms（−67%）** | **0.61 ms（−72%）** | **0.81 ms（−66%）** |
+
+dir=0 三次独立测量分别 −6% / +20% / +1%，落在噪声带内（绝对值恒定 ~0.65ms），无回归。
+`hit_worst` 每个 dir 只查"自己最后才扫到的那个角"，四角各一种颜色 ⇒ 各 dir 都是最坏情况。
+等价性：`ImageColorTest.FindColorHonorsAllDirections` 对 dir=0..8 逐条断言坐标，113 项全 PASS。
+
+### 2026-12-13 perf：`FindColorBlock`（单点）改用共用积分图 SSE2 扫描器
+
+`FindColorBlockEx` 早就用 `scan_block_windows`（积分图 + SSE2 一次判 4 个相邻窗口），
+单点版 `FindColorBlock` 还是逐窗口裸调 `region_sum`（4 次 int 读 + 3 次加减）。
+把 `FindColorBlock` 的实现移到 `scan_block_windows` 所在的匿名 namespace 之后，改用同一扫描器，
+`count > width*height` 时提前返回（窗口内命中数不可能达标）。
+
+**收益远小于预期，原因已量化**（新增 `scripts/probes/bench_findcolorblock.py`，1600×900）：
+
+| 场景 | 改前 | 改后 |
+|---|---:|---:|
+| first_hit（首窗口即达标 ⇒ 几乎只有二值化成本） | 5.73 ms | 5.78 ms |
+| miss（窗口扫描全程） | 6.21 ms | 5.17 ms |
+
+`first_hit` 与 `miss` 的差值就是窗口扫描的成本：改前 ≈0.5ms、改后 ≈0.1ms。
+也就是说 **`FindColorBlock` 约 88% 的时间在 `bgr2binary` 全图逐像素二值化上**，扫窗口只占 10%，
+所以总耗时变化落在 ±5% 噪声内。改动的实际价值是消除两份窗口扫描实现（口径统一），性能仅微增益。
+
+⚠ 探针坑：`OpFindColorBlock` 走 `mem:` 显示输入时 **ROI 必须给显式尺寸**（`0,0,W,H`）。
+传 `0,0,0,0` 会被 `requestCapture` 当空区域直接拒绝，于是 binary 全空、所有用例返回 0 ——
+看起来"改前改后都一样"的假绿。`display input` 又是 per-handle 状态、只保留最后一张图，
+所以基准必须"设图 → 立即测量"成对进行。
+
 ### 2026-12-13 perf：`FindColorEx` 补齐 SSE2 掩码，全屏找色 −70%
 
 `FindColor` / `GetColorNum` 早就用 `color_range_mask4`（一次判 4 像素、`movemask` 取位），
