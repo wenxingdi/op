@@ -894,73 +894,6 @@ long ImageSearchAlgorithms::FindMultiColorEx(std::vector<color_df_t> &first_colo
     return find_ct;
 }
 
-long ImageSearchAlgorithms::FindPicTh(std::vector<PicMatchTemplate *> &pics, color_t dfcolor, double sim, long dir,
-                                      long &x, long &y) {
-    x = y = -1;
-    build_gray_and_sum(_src);
-    std::vector<rect_t> blocks;
-    // 将小循环放在最外面，提高处理速度
-    for (size_t pic_id = 0; pic_id < pics.size(); ++pic_id) {
-        auto match = pics[pic_id];
-        if (!match || !match->image)
-            continue;
-        auto pic = match->image;
-        const int use_ts_match = match->transparent_count;
-        auto pgimg = &match->gray;
-        rect_t matchRect(0, 0, _src.width, _src.height);
-        matchRect.shrinkRect(pic->width, pic->height);
-        if (!matchRect.valid())
-            continue;
-        const int max_err_ct = static_cast<int>((pic->height * pic->width - use_ts_match) * (1.0 - sim));
-        // real_match 的灰度拒判常数只与模板和 sim 有关，提到扫描循环外（每模板算一次）。
-        const double gray_reject_slack = static_cast<double>(match->gray_norm) * (1.0 - sim);
-        const int gray_max_err = static_cast<int>((1.0 - sim) * match->gray_norm);
-        const bool split_by_y = matchRect.width() > matchRect.height();
-        const size_t block_count = scan_block_count(matchRect, split_by_y, m_threadPool.getThreadNum());
-        matchRect.divideBlock(static_cast<int>(block_count), split_by_y, blocks);
-        std::vector<std::future<point_t>> results;
-        results.reserve(blocks.size());
-        for (size_t i = 0; i < blocks.size(); ++i) {
-            results.push_back(m_threadPool.enqueue(
-                [this, dfcolor, dir, match, pgimg, matchRect, max_err_ct, gray_reject_slack,
-                 gray_max_err](rect_t block, Image *pic, int use_ts_match, double sim) {
-                    point_t found(-1, -1);
-                    for_each_scan_point(block, dir, matchRect, [&](int j, int i) {
-                        int match_ret =
-                            (use_ts_match ? trans_match<false>(j, i, pic, dfcolor, match->transparent_points, max_err_ct)
-                                          : real_match(j, i, pgimg, match->gray_norm, sim, gray_reject_slack,
-                                                       gray_max_err));
-                        if (match_ret) {
-                            found = point_t(j + _x1 + _dx, i + _y1 + _dy);
-                            return true;
-                        }
-                        return false;
-                    });
-                    if (found.x != -1)
-                        return found;
-                    return point_t(-1, -1);
-                },
-                blocks[i], pic, use_ts_match, sim));
-        }
-        // wait all
-        point_t best(-1, -1);
-        rect_t globalMatchRect(matchRect.x1 + _x1 + _dx, matchRect.y1 + _y1 + _dy, matchRect.x2 + _x1 + _dx,
-                               matchRect.y2 + _y1 + _dy);
-        for (auto &&f : results) {
-            point_t p = f.get();
-            if (p.x != -1 && point_precedes_in_dir(p, best, dir, globalMatchRect))
-                best = p;
-        }
-        if (best.x != -1) {
-            x = best.x;
-            y = best.y;
-            return static_cast<long>(pic_id);
-        }
-
-    } // end for pics
-    return -1;
-}
-
 namespace {
 inline long real_match_gray_sad(const unsigned char *src_row, int src_stride, ImageBin *timg, int maxErr) {
     int err = 0;
@@ -1092,7 +1025,187 @@ inline bool gray_sad_tile_lower_bound_exceeds(const int *sum_base, int sum_strid
     }
     return false;
 }
+
+// 与 ImageSearchAlgorithms::region_sum 逐位相同的自由函数版本（供静态扫描助手在无 this 时使用）。
+inline int region_sum_of(const int *sum_base, int sum_stride, int x, int y, int w, int h) {
+    const int *row_lo = sum_base + static_cast<size_t>(y) * static_cast<size_t>(sum_stride);
+    const int *row_hi = sum_base + static_cast<size_t>(y + h) * static_cast<size_t>(sum_stride);
+    return row_hi[x + w] - row_hi[x] - row_lo[x + w] + row_lo[x];
+}
+
+// 灰度级联预筛扫描：一个扫描块内按 y 递增、x 递增（每 4 个位置一次 SSE2 整块下界）判定，
+// 命中交给 on_match(j, i)，其返回 true 表示调用方要求立即停止本块。
+// FindPicTh（首个命中即停）与 FindPicExTh（收集全部命中）共用同一份级联判据，
+// 避免两处各写一遍、日后只改一处导致判定口径分叉。
+struct GraySimdScan {
+    ImageBin *gray;
+    const Image *sum;
+    ImageBin *tpl;
+    int tpl_w;
+    int tpl_h;
+    int tpl_norm;
+    double sim;
+    double slack;
+    int max_err;
+    int min_sum;
+    int max_sum;
+    GraySadTiles coarse_tiles;
+    GraySadTiles fine_tiles;
+};
+
+template <typename OnMatch> static void scan_block_gray_simd(const GraySimdScan &s, const rect_t &block, OnMatch on_match) {
+    const int *sum_base = reinterpret_cast<const int *>(s.sum->pdata);
+    const int sum_stride = s.sum->width;
+    const __m128i vmin = _mm_set1_epi32(s.min_sum);
+    const __m128i vmax = _mm_set1_epi32(s.max_sum);
+    for (int i = block.y1; i < block.y2; ++i) {
+        const int *sum_lo = sum_base + static_cast<size_t>(i) * static_cast<size_t>(sum_stride);
+        const int *sum_hi = sum_lo + static_cast<size_t>(s.tpl_h) * static_cast<size_t>(sum_stride);
+        int j = block.x1;
+        for (; block.x2 - j >= 4; j += 4) {
+            const __m128i r_hi = _mm_loadu_si128(reinterpret_cast<const __m128i *>(sum_hi + j + s.tpl_w));
+            const __m128i l_hi = _mm_loadu_si128(reinterpret_cast<const __m128i *>(sum_hi + j));
+            const __m128i r_lo = _mm_loadu_si128(reinterpret_cast<const __m128i *>(sum_lo + j + s.tpl_w));
+            const __m128i l_lo = _mm_loadu_si128(reinterpret_cast<const __m128i *>(sum_lo + j));
+            const __m128i region_sums = _mm_sub_epi32(_mm_sub_epi32(r_hi, l_hi), _mm_sub_epi32(r_lo, l_lo));
+            const __m128i reject = _mm_or_si128(_mm_cmpgt_epi32(vmin, region_sums), _mm_cmpgt_epi32(region_sums, vmax));
+            const int reject_mask = _mm_movemask_ps(_mm_castsi128_ps(reject));
+            for (int k = 0; k < 4; ++k) {
+                if (reject_mask & (1 << k))
+                    continue;
+                if (gray_sad_tile_lower_bound_exceeds(sum_base, sum_stride, j + k, i, s.coarse_tiles, s.max_err))
+                    continue;
+                // 细级重新起累加器，两级下界不叠加（同一批像素的界不能相加）。
+                if (gray_sad_tile_lower_bound_exceeds(sum_base, sum_stride, j + k, i, s.fine_tiles, s.max_err))
+                    continue;
+                if (real_match_gray_sad(s.gray->ptr(i) + j + k, s.gray->width, s.tpl, s.max_err)) {
+                    if (on_match(j + k, i))
+                        return;
+                }
+            }
+        }
+        // 不足 4 个的尾部保留原来的标量判据（整块下界 + 精确 SAD），语义不变。
+        for (; j < block.x2; ++j) {
+            int region_sum = region_sum_of(sum_base, sum_stride, j, i, s.tpl_w, s.tpl_h);
+            if ((double)abs(s.tpl_norm - region_sum) > s.slack)
+                continue;
+            if (real_match_gray_sad(s.gray->ptr(i) + j, s.gray->width, s.tpl, s.max_err)) {
+                if (on_match(j, i))
+                    return;
+            }
+        }
+    }
+}
 } // namespace
+long ImageSearchAlgorithms::FindPicTh(std::vector<PicMatchTemplate *> &pics, color_t dfcolor, double sim, long dir,
+                                      long &x, long &y) {
+    x = y = -1;
+    build_gray_and_sum(_src);
+    std::vector<rect_t> blocks;
+    // 将小循环放在最外面，提高处理速度
+    for (size_t pic_id = 0; pic_id < pics.size(); ++pic_id) {
+        auto match = pics[pic_id];
+        if (!match || !match->image)
+            continue;
+        auto pic = match->image;
+        const int use_ts_match = match->transparent_count;
+        auto pgimg = &match->gray;
+        rect_t matchRect(0, 0, _src.width, _src.height);
+        matchRect.shrinkRect(pic->width, pic->height);
+        if (!matchRect.valid())
+            continue;
+        const int max_err_ct = static_cast<int>((pic->height * pic->width - use_ts_match) * (1.0 - sim));
+        // real_match 的灰度拒判常数只与模板和 sim 有关，提到扫描循环外（每模板算一次）。
+        const double gray_reject_slack = static_cast<double>(match->gray_norm) * (1.0 - sim);
+        const int gray_max_err = static_cast<int>((1.0 - sim) * match->gray_norm);
+        // 与 FindPicExTh 同一套灰度级联预筛（整块 SSE2 下界 → 2x2 → 4x4 → 精确 SAD）。
+        // 只看 dir==0（y↑ x↑）这一种扫描顺序：SIMD 按 x 递增每 4 个位置一组，只有该顺序下
+        // "组内先命中者即扫描序最靠前者"，与标量路径的首个命中语义逐位一致；其余 dir 走原标量
+        // 路径不变。透明色模板（trans_match）不适用，保持原路。
+        const long long pic_src_area = static_cast<long long>(_gray.width) * _gray.height;
+        const bool gray_sums_fit_int =
+            pic_src_area <= (std::numeric_limits<int>::max)() / 255 && match->gray_norm >= 0;
+        const bool use_gray_simd_prefilter =
+            dir == 0 && !use_ts_match && gray_sums_fit_int && std::isfinite(gray_reject_slack) &&
+            gray_reject_slack >= 0.0 &&
+            gray_reject_slack <= static_cast<double>((std::numeric_limits<int>::max)());
+        GraySimdScan gray_scan{};
+        if (use_gray_simd_prefilter) {
+            const int gray_floor_slack = static_cast<int>(std::floor(gray_reject_slack));
+            const long long gray_min_sum64 = static_cast<long long>(match->gray_norm) - gray_floor_slack;
+            const long long gray_max_sum64 = static_cast<long long>(match->gray_norm) + gray_floor_slack;
+            gray_scan.gray = &_gray;
+            gray_scan.sum = &_sum;
+            gray_scan.tpl = pgimg;
+            gray_scan.tpl_w = pic->width;
+            gray_scan.tpl_h = pic->height;
+            gray_scan.tpl_norm = match->gray_norm;
+            gray_scan.sim = sim;
+            gray_scan.slack = gray_reject_slack;
+            gray_scan.max_err = gray_max_err;
+            gray_scan.max_sum = static_cast<int>(
+                (std::min<long long>)((std::numeric_limits<int>::max)(), gray_max_sum64));
+            gray_scan.min_sum = static_cast<int>(
+                (std::max<long long>)((std::numeric_limits<int>::min)(), gray_min_sum64));
+            gray_scan.coarse_tiles = build_gray_sad_tiles(pgimg);
+            gray_scan.fine_tiles = build_gray_sad_tiles4x4(pgimg);
+        }
+        const bool split_by_y = matchRect.width() > matchRect.height();
+        const size_t block_count = scan_block_count(matchRect, split_by_y, m_threadPool.getThreadNum());
+        matchRect.divideBlock(static_cast<int>(block_count), split_by_y, blocks);
+        std::vector<std::future<point_t>> results;
+        results.reserve(blocks.size());
+        for (size_t i = 0; i < blocks.size(); ++i) {
+            results.push_back(m_threadPool.enqueue(
+                [this, dfcolor, dir, match, pgimg, matchRect, max_err_ct, gray_reject_slack,
+                 gray_max_err, use_gray_simd_prefilter, gray_scan](rect_t block, Image *pic, int use_ts_match,
+                                                                   double sim) {
+                    point_t found(-1, -1);
+                    if (use_gray_simd_prefilter) {
+                        scan_block_gray_simd(gray_scan, block, [&](int j, int i) {
+                            found = point_t(j + _x1 + _dx, i + _y1 + _dy);
+                            return true;
+                        });
+                        if (found.x != -1)
+                            return found;
+                        return point_t(-1, -1);
+                    }
+                    for_each_scan_point(block, dir, matchRect, [&](int j, int i) {
+                        int match_ret =
+                            (use_ts_match ? trans_match<false>(j, i, pic, dfcolor, match->transparent_points, max_err_ct)
+                                          : real_match(j, i, pgimg, match->gray_norm, sim, gray_reject_slack,
+                                                       gray_max_err));
+                        if (match_ret) {
+                            found = point_t(j + _x1 + _dx, i + _y1 + _dy);
+                            return true;
+                        }
+                        return false;
+                    });
+                    if (found.x != -1)
+                        return found;
+                    return point_t(-1, -1);
+                },
+                blocks[i], pic, use_ts_match, sim));
+        }
+        // wait all
+        point_t best(-1, -1);
+        rect_t globalMatchRect(matchRect.x1 + _x1 + _dx, matchRect.y1 + _y1 + _dy, matchRect.x2 + _x1 + _dx,
+                               matchRect.y2 + _y1 + _dy);
+        for (auto &&f : results) {
+            point_t p = f.get();
+            if (p.x != -1 && point_precedes_in_dir(p, best, dir, globalMatchRect))
+                best = p;
+        }
+        if (best.x != -1) {
+            x = best.x;
+            y = best.y;
+            return static_cast<long>(pic_id);
+        }
+
+    } // end for pics
+    return -1;
+}
+
 
 long ImageSearchAlgorithms::FindPicExTh(std::vector<PicMatchTemplate *> &pics, color_t dfcolor, double sim, long dir,
                                         vpoint_desc_t &vpd) {
@@ -1135,6 +1248,23 @@ long ImageSearchAlgorithms::FindPicExTh(std::vector<PicMatchTemplate *> &pics, c
             (std::max<long long>)((std::numeric_limits<int>::min)(), gray_min_sum64));
         const int gray_max_sum = static_cast<int>(
             (std::min<long long>)((std::numeric_limits<int>::max)(), gray_max_sum64));
+        // 级联预筛的判据与 FindPicTh 共用 scan_block_gray_simd，这里只把参数装进结构体。
+        GraySimdScan gray_scan{};
+        if (use_gray_simd_prefilter) {
+            gray_scan.gray = &_gray;
+            gray_scan.sum = &_sum;
+            gray_scan.tpl = pgimg;
+            gray_scan.tpl_w = pic->width;
+            gray_scan.tpl_h = pic->height;
+            gray_scan.tpl_norm = match->gray_norm;
+            gray_scan.sim = sim;
+            gray_scan.slack = gray_reject_slack;
+            gray_scan.max_err = gray_max_err;
+            gray_scan.min_sum = gray_min_sum;
+            gray_scan.max_sum = gray_max_sum;
+            gray_scan.coarse_tiles = gray_sad_coarse_tiles;
+            gray_scan.fine_tiles = gray_sad_fine_tiles;
+        }
         const bool split_by_y = matchRect.width() > matchRect.height();
         const size_t block_count = scan_block_count(matchRect, split_by_y, m_threadPool.getThreadNum());
         matchRect.divideBlock(static_cast<int>(block_count), split_by_y, blocks);
@@ -1143,8 +1273,7 @@ long ImageSearchAlgorithms::FindPicExTh(std::vector<PicMatchTemplate *> &pics, c
         for (size_t i = 0; i < blocks.size(); ++i) {
             results.push_back(m_threadPool.enqueue(
                 [this, dfcolor, match, pgimg, max_err_ct, gray_reject_slack, gray_max_err, use_gray_simd_prefilter,
-                 gray_min_sum, gray_max_sum, gray_sad_coarse_tiles, gray_sad_fine_tiles](
-                    rect_t block, Image *pic, int use_ts_match, double sim) -> vpoint_t {
+                 gray_scan](rect_t block, Image *pic, int use_ts_match, double sim) -> vpoint_t {
                     vpoint_t vp;
                     if (use_ts_match) {
                         for (int i = block.y1; i < block.y2; ++i) {
@@ -1154,48 +1283,11 @@ long ImageSearchAlgorithms::FindPicExTh(std::vector<PicMatchTemplate *> &pics, c
                             }
                         }
                     } else if (use_gray_simd_prefilter) {
-                        const int *sum_base = reinterpret_cast<const int *>(_sum.pdata);
-                        const int sum_stride = _sum.width;
-                        const __m128i vmin = _mm_set1_epi32(gray_min_sum);
-                        const __m128i vmax = _mm_set1_epi32(gray_max_sum);
-                        for (int i = block.y1; i < block.y2; ++i) {
-                            const int *sum_lo =
-                                sum_base + static_cast<size_t>(i) * static_cast<size_t>(sum_stride);
-                            const int *sum_hi =
-                                sum_lo + static_cast<size_t>(pic->height) * static_cast<size_t>(sum_stride);
-                            int j = block.x1;
-                            for (; block.x2 - j >= 4; j += 4) {
-                                const __m128i r_hi = _mm_loadu_si128(
-                                    reinterpret_cast<const __m128i *>(sum_hi + j + pic->width));
-                                const __m128i l_hi = _mm_loadu_si128(reinterpret_cast<const __m128i *>(sum_hi + j));
-                                const __m128i r_lo = _mm_loadu_si128(
-                                    reinterpret_cast<const __m128i *>(sum_lo + j + pic->width));
-                                const __m128i l_lo = _mm_loadu_si128(reinterpret_cast<const __m128i *>(sum_lo + j));
-                                const __m128i region_sums =
-                                    _mm_sub_epi32(_mm_sub_epi32(r_hi, l_hi), _mm_sub_epi32(r_lo, l_lo));
-                                const __m128i reject = _mm_or_si128(_mm_cmpgt_epi32(vmin, region_sums),
-                                                                     _mm_cmpgt_epi32(region_sums, vmax));
-                                const int reject_mask = _mm_movemask_ps(_mm_castsi128_ps(reject));
-                                for (int k = 0; k < 4; ++k) {
-                                    if (reject_mask & (1 << k))
-                                        continue;
-                                    if (gray_sad_tile_lower_bound_exceeds(sum_base, sum_stride, j + k, i,
-                                                                          gray_sad_coarse_tiles, gray_max_err))
-                                        continue;
-                                    // The fine stage resets its own accumulator; the overlapping bounds are never added.
-                                    if (gray_sad_tile_lower_bound_exceeds(sum_base, sum_stride, j + k, i,
-                                                                          gray_sad_fine_tiles, gray_max_err))
-                                        continue;
-                                    if (real_match_gray_sad(_gray.ptr(i) + j + k, _gray.width, pgimg, gray_max_err))
-                                        vp.push_back(point_t(j + k + _x1 + _dx, i + _y1 + _dy));
-                                }
-                            }
-                            // Incomplete SIMD groups retain the original scalar quick-check and SAD path.
-                            for (; j < block.x2; ++j) {
-                                if (real_match(j, i, pgimg, match->gray_norm, sim, gray_reject_slack, gray_max_err))
-                                    vp.push_back(point_t(j + _x1 + _dx, i + _y1 + _dy));
-                            }
-                        }
+                        // 与 FindPicTh 同一份级联判据；这里收集全部命中，故回调恒返回 false。
+                        scan_block_gray_simd(gray_scan, block, [&](int j, int i) {
+                            vp.push_back(point_t(j + _x1 + _dx, i + _y1 + _dy));
+                            return false;
+                        });
                     } else {
                         for (int i = block.y1; i < block.y2; ++i) {
                             for (int j = block.x1; j < block.x2; ++j) {

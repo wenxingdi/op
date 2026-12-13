@@ -3,6 +3,33 @@
 > 基线：上游 0.4.8.3（6d6b285，2026-07-07）。以下为本仓库自有迭代记录。
 > 位置：`docs/CHANGELOG.md`（已纳入版本库，每次 fix/feat 提交后追加）；`doc2/CHANGELOG.md` 为历史副本（doc2/ 在 .gitignore）。
 
+### 2026-12-13 perf：`FindPic`（单结果）接灰度级联预筛，miss 场景 −55%
+
+`FindPicExTh` 早就有 SSE2 级联预筛（整块积分图下界 → 2x2 → 4x4 → 精确 SAD），`FindPicTh` 只有标量整块下界。
+同素材同 sim 下 `find_pic_ex_miss` 4.83 ms vs `find_pic_miss` 8.52 ms —— 单这一条就值 1.77x。
+
+先量化再改（新增 `scripts/probes/analyze_sad_prefilter_gain.py`，纯离线复算 1600x900 × 8 模板）：
+
+| sim | 整块通过 | 2x2 后 | 4x4 后 | 预筛可削 SAD |
+|---|---:|---:|---:|---:|
+| 1.00 | 0.000% | 0.000% | 0.000% | —（SAD 本来就不跑） |
+| 0.90 | 5.90% | 1.486% | 0.175% | 97.04% |
+| 0.80 | 11.75% | 7.973% | 3.802% | 67.66% |
+
+⇒ sim=1.0 时收益全在"把逐位置判据做成 SSE2 一次判 4 个"，分块级联只在 sim≤0.95 才有活干。
+
+改动：
+- 把 `FindPicExTh` 的内联预筛抽成共用 `scan_block_gray_simd`（回调式：`FindPic` 首个命中即停、
+  `FindPicEx` 收集全部），两处不再各写一份判据，避免日后只改一处导致口径分叉；
+- `FindPicTh` 仅在 `dir == 0` 时启用：SIMD 按 x 递增每 4 位置一组，只有该顺序下
+  "组内先命中者 = 扫描序最靠前者"与标量语义逐位一致；其余 dir / 透明色模板 / 积分图溢出的极端场景走原标量路径；
+- 顺带把级联工具块（`real_match_gray_sad` + 分块下界）上移到 `FindPicTh` 之前，供两处共用。
+
+实测（12 轮 × 10 次，n=120）：`find_pic_miss` 8.949 → **4.020 ms（−55.1%）**，单模板命中 8 场景
+−13.8% ~ −30.2%，`find_pic_multi8_sim090` −23.4%。**反向验证**：强制关掉新分支重编，单模板场景全部回到基线、
+`find_pic_ex_*` 不受影响。`ImageColorTest.FindPic*` 15 项 PASS（含 `FindPicHonorsDirection` 对 dir=0..8 逐条断言坐标），
+基准 35 场景真值断言全过；全量 957 用例 924 PASS / 61 SKIP / 2 FAILED（与改动前同一组已知红项）。
+
 ### 2026-12-13 fix：消息式鼠标模式下 GetCursorPos 不再返回系统光标映射
 
 `windows` 鼠标模式（含 vmware 输入、`SetSimMode(1)` 下的 `normal`）走 `SendTimeout(WM_MOUSEMOVE)`，
