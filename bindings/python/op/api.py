@@ -826,18 +826,6 @@ class Op:
         """恢复电源管理（撤销上面三项对本线程的阻止）。"""
         return self._call_ok_out("OpEnablePowerSave")
 
-    def check_font_smooth(self) -> int:
-        """系统字体平滑是否开启：1=开 0=关 -1=失败。"""
-        return self._call_int_with_ret("OpCheckFontSmooth")[0]
-
-    def set_font_smooth(self, enable: bool) -> bool:
-        """开/关系统字体平滑（写用户的视觉效果注册表，需注销或重启生效）。"""
-        return self._call_ok_out("OpSetFontSmooth", 1 if enable else 0)
-
-    def check_font_smooth_type(self) -> int:
-        """字体平滑类型：1=标准（Standard）2=ClearType -1=失败。"""
-        return self._call_int_with_ret("OpCheckFontSmoothType")[0]
-
     def is_surrpot_vt(self) -> bool:
         """系统是否支持硬件虚拟化（Intel VT-x / AMD-V）。方法名沿用库内既有拼写 surrpot。"""
         return self._call_int_with_ret("OpIsSurrpotVt")[0] == 1
@@ -1100,6 +1088,10 @@ class Op:
         path 为空则自动生成路径；opts 是 JSON，如 {"capture_injected":1,"poll_interval_ms":8}。
         返回 (JSON, 状态)。STOP 的 JSON 含 events 与 path；START 成功为 {"ok":1}。
         ⚠ 只录键鼠 VK，不还原 IME 中文（中文请直接 KeyPressStr）。"""
+        return self.input_record_system_ex(action, path, opts)
+
+    def input_record_system_ex(self, action: int, path: str = "", opts: str = "") -> tuple[str, int]:
+        """带 JSON 选项录制真人输入，对应 InputRecordSystemEx。"""
         ret = ctypes.c_int(0)
         value = self._dll.OpInputRecordSystemEx(self._handle, int(action), path, opts or None,
                                                 ctypes.byref(ret))

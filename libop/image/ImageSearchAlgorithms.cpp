@@ -961,6 +961,139 @@ long ImageSearchAlgorithms::FindPicTh(std::vector<PicMatchTemplate *> &pics, col
     return -1;
 }
 
+namespace {
+inline long real_match_gray_sad(const unsigned char *src_row, int src_stride, ImageBin *timg, int maxErr) {
+    int err = 0;
+    // 逐像素 SAD → SSE2 _mm_sad_epu8（每次算 16 个无符号字节的绝对差之和，结果落在两个 64 位半区）。
+    // 灰度匹配里 err 是 |差| 的累加，正好对应 U8 的 SAD 语义，无需饱和/转换，数值逐位等价。
+    // 行级早退语义保持不变（仍旧是"这一行累加完再看是否超限"）。
+    const int tw = timg->width;
+    const int tw16 = tw & ~15;
+    for (int i = 0; i < timg->height; i++) {
+        const unsigned char *p1 = src_row;
+        src_row += src_stride;
+        const unsigned char *p2 = timg->ptr(i);
+        int j = 0;
+        __m128i acc = _mm_setzero_si128();
+        for (; j < tw16; j += 16) {
+            const __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i *>(p1 + j));
+            const __m128i b = _mm_loadu_si128(reinterpret_cast<const __m128i *>(p2 + j));
+            acc = _mm_add_epi64(acc, _mm_sad_epu8(a, b));
+        }
+        // 收尾：横向把两个 64 位半区拼起来落到整数
+        const __m128i hi = _mm_srli_si128(acc, 8);
+        const __m128i sum64 = _mm_add_epi64(acc, hi);
+        err += static_cast<int>(_mm_cvtsi128_si64(sum64));
+        for (; j < tw; ++j)
+            err += abs(static_cast<int>(p1[j]) - static_cast<int>(p2[j]));
+        if (err > maxErr)
+            return 0;
+    }
+
+    return 1;
+}
+
+struct GraySadTile {
+    int x1;
+    int y1;
+    int x2;
+    int y2;
+    int gray_sum;
+};
+
+struct GraySadTiles {
+    GraySadTile tiles[16]{};
+    int count = 0;
+};
+
+inline int gray_rect_sum(ImageBin *timg, int x1, int y1, int x2, int y2) {
+    int sum = 0;
+    for (int y = y1; y < y2; ++y) {
+        const unsigned char *row = timg->ptr(y);
+        for (int x = x1; x < x2; ++x)
+            sum += static_cast<int>(row[x]);
+    }
+    return sum;
+}
+
+inline GraySadTiles build_gray_sad_tiles(ImageBin *timg) {
+    GraySadTiles result{};
+    if (!timg || timg->width <= 0 || timg->height <= 0)
+        return result;
+    const long long area = static_cast<long long>(timg->width) * timg->height;
+    if (area > (std::numeric_limits<int>::max)() / 255)
+        return result;
+
+    if (timg->width >= 2 && timg->height >= 2) {
+        const int x_mid = timg->width / 2;
+        const int y_mid = timg->height / 2;
+        const int x1[2] = {0, x_mid};
+        const int x2[2] = {x_mid, timg->width};
+        const int y1[2] = {0, y_mid};
+        const int y2[2] = {y_mid, timg->height};
+        for (int tile_y = 0; tile_y < 2; ++tile_y) {
+            for (int tile_x = 0; tile_x < 2; ++tile_x) {
+                result.tiles[result.count++] = {x1[tile_x], y1[tile_y], x2[tile_x], y2[tile_y],
+                                                gray_rect_sum(timg, x1[tile_x], y1[tile_y], x2[tile_x], y2[tile_y])};
+            }
+        }
+    } else if (timg->width > 1) {
+        const int mid = timg->width / 2;
+        result.tiles[result.count++] = {0, 0, mid, timg->height, gray_rect_sum(timg, 0, 0, mid, timg->height)};
+        result.tiles[result.count++] = {mid, 0, timg->width, timg->height,
+                                        gray_rect_sum(timg, mid, 0, timg->width, timg->height)};
+    } else if (timg->height > 1) {
+        const int mid = timg->height / 2;
+        result.tiles[result.count++] = {0, 0, timg->width, mid, gray_rect_sum(timg, 0, 0, timg->width, mid)};
+        result.tiles[result.count++] = {0, mid, timg->width, timg->height,
+                                        gray_rect_sum(timg, 0, mid, timg->width, timg->height)};
+    } else {
+        result.tiles[result.count++] = {0, 0, timg->width, timg->height,
+                                        gray_rect_sum(timg, 0, 0, timg->width, timg->height)};
+    }
+    return result;
+}
+
+inline GraySadTiles build_gray_sad_tiles4x4(ImageBin *timg) {
+    GraySadTiles result{};
+    if (!timg || timg->width < 4 || timg->height < 4)
+        return result;
+    const long long area = static_cast<long long>(timg->width) * timg->height;
+    if (area > (std::numeric_limits<int>::max)() / 255)
+        return result;
+
+    for (int tile_y = 0; tile_y < 4; ++tile_y) {
+        const int y1 = static_cast<int>(static_cast<long long>(timg->height) * tile_y / 4);
+        const int y2 = static_cast<int>(static_cast<long long>(timg->height) * (tile_y + 1) / 4);
+        for (int tile_x = 0; tile_x < 4; ++tile_x) {
+            const int x1 = static_cast<int>(static_cast<long long>(timg->width) * tile_x / 4);
+            const int x2 = static_cast<int>(static_cast<long long>(timg->width) * (tile_x + 1) / 4);
+            result.tiles[result.count++] = {x1, y1, x2, y2, gray_rect_sum(timg, x1, y1, x2, y2)};
+        }
+    }
+    return result;
+}
+
+inline bool gray_sad_tile_lower_bound_exceeds(const int *sum_base, int sum_stride, int x, int y,
+                                               const GraySadTiles &tiles, int maxErr) {
+    long long lower_bound = 0;
+    for (int index = 0; index < tiles.count; ++index) {
+        const GraySadTile &tile = tiles.tiles[index];
+        const size_t top = static_cast<size_t>(y + tile.y1) * static_cast<size_t>(sum_stride) +
+                           static_cast<size_t>(x);
+        const size_t bottom = static_cast<size_t>(y + tile.y2) * static_cast<size_t>(sum_stride) +
+                              static_cast<size_t>(x);
+        const int source_sum = sum_base[bottom + tile.x2] - sum_base[bottom + tile.x1] -
+                               sum_base[top + tile.x2] + sum_base[top + tile.x1];
+        const int tile_diff = source_sum >= tile.gray_sum ? source_sum - tile.gray_sum : tile.gray_sum - source_sum;
+        lower_bound += tile_diff;
+        if (lower_bound > maxErr)
+            return true;
+    }
+    return false;
+}
+} // namespace
+
 long ImageSearchAlgorithms::FindPicExTh(std::vector<PicMatchTemplate *> &pics, color_t dfcolor, double sim, long dir,
                                         vpoint_desc_t &vpd) {
     vpd.clear();
@@ -981,6 +1114,27 @@ long ImageSearchAlgorithms::FindPicExTh(std::vector<PicMatchTemplate *> &pics, c
         const int max_err_ct = static_cast<int>((pic->height * pic->width - use_ts_match) * (1.0 - sim));
         const double gray_reject_slack = static_cast<double>(match->gray_norm) * (1.0 - sim);
         const int gray_max_err = static_cast<int>((1.0 - sim) * match->gray_norm);
+        // region_sum is integral, so abs(diff) > slack is exactly outside the inclusive
+        // [gray_norm - floor(slack), gray_norm + floor(slack)] interval for finite slack >= 0.
+        // Fall back to real_match for unusual values, preserving its existing floating-point check.
+        const long long src_area = static_cast<long long>(_gray.width) * _gray.height;
+        const bool gray_sums_fit_int =
+            src_area <= (std::numeric_limits<int>::max)() / 255 && match->gray_norm >= 0;
+        const bool use_gray_simd_prefilter =
+            !use_ts_match && gray_sums_fit_int && std::isfinite(gray_reject_slack) && gray_reject_slack >= 0.0 &&
+            gray_reject_slack <= static_cast<double>((std::numeric_limits<int>::max)());
+        const GraySadTiles gray_sad_coarse_tiles =
+            use_gray_simd_prefilter ? build_gray_sad_tiles(pgimg) : GraySadTiles{};
+        const GraySadTiles gray_sad_fine_tiles =
+            use_gray_simd_prefilter ? build_gray_sad_tiles4x4(pgimg) : GraySadTiles{};
+        const int gray_floor_slack =
+            use_gray_simd_prefilter ? static_cast<int>(std::floor(gray_reject_slack)) : 0;
+        const long long gray_min_sum64 = static_cast<long long>(match->gray_norm) - gray_floor_slack;
+        const long long gray_max_sum64 = static_cast<long long>(match->gray_norm) + gray_floor_slack;
+        const int gray_min_sum = static_cast<int>(
+            (std::max<long long>)((std::numeric_limits<int>::min)(), gray_min_sum64));
+        const int gray_max_sum = static_cast<int>(
+            (std::min<long long>)((std::numeric_limits<int>::max)(), gray_max_sum64));
         const bool split_by_y = matchRect.width() > matchRect.height();
         const size_t block_count = scan_block_count(matchRect, split_by_y, m_threadPool.getThreadNum());
         matchRect.divideBlock(static_cast<int>(block_count), split_by_y, blocks);
@@ -988,22 +1142,68 @@ long ImageSearchAlgorithms::FindPicExTh(std::vector<PicMatchTemplate *> &pics, c
         results.reserve(blocks.size());
         for (size_t i = 0; i < blocks.size(); ++i) {
             results.push_back(m_threadPool.enqueue(
-                [this, dfcolor, match, pgimg, max_err_ct, gray_reject_slack, gray_max_err](
+                [this, dfcolor, match, pgimg, max_err_ct, gray_reject_slack, gray_max_err, use_gray_simd_prefilter,
+                 gray_min_sum, gray_max_sum, gray_sad_coarse_tiles, gray_sad_fine_tiles](
                     rect_t block, Image *pic, int use_ts_match, double sim) -> vpoint_t {
                     vpoint_t vp;
-                    for (int i = block.y1; i < block.y2; ++i) {
-                        for (int j = block.x1; j < block.x2; ++j) {
-                            int match_ret =
-                                (use_ts_match
-                                     ? trans_match<false>(j, i, pic, dfcolor, match->transparent_points, max_err_ct)
-                                     : real_match(j, i, pgimg, match->gray_norm, sim, gray_reject_slack,
-                                                  gray_max_err));
-                            if (match_ret) {
-                                vp.push_back(point_t(j + _x1 + _dx, i + _y1 + _dy));
+                    if (use_ts_match) {
+                        for (int i = block.y1; i < block.y2; ++i) {
+                            for (int j = block.x1; j < block.x2; ++j) {
+                                if (trans_match<false>(j, i, pic, dfcolor, match->transparent_points, max_err_ct))
+                                    vp.push_back(point_t(j + _x1 + _dx, i + _y1 + _dy));
                             }
-
-                        } // end for j
-                    }     // end for i
+                        }
+                    } else if (use_gray_simd_prefilter) {
+                        const int *sum_base = reinterpret_cast<const int *>(_sum.pdata);
+                        const int sum_stride = _sum.width;
+                        const __m128i vmin = _mm_set1_epi32(gray_min_sum);
+                        const __m128i vmax = _mm_set1_epi32(gray_max_sum);
+                        for (int i = block.y1; i < block.y2; ++i) {
+                            const int *sum_lo =
+                                sum_base + static_cast<size_t>(i) * static_cast<size_t>(sum_stride);
+                            const int *sum_hi =
+                                sum_lo + static_cast<size_t>(pic->height) * static_cast<size_t>(sum_stride);
+                            int j = block.x1;
+                            for (; block.x2 - j >= 4; j += 4) {
+                                const __m128i r_hi = _mm_loadu_si128(
+                                    reinterpret_cast<const __m128i *>(sum_hi + j + pic->width));
+                                const __m128i l_hi = _mm_loadu_si128(reinterpret_cast<const __m128i *>(sum_hi + j));
+                                const __m128i r_lo = _mm_loadu_si128(
+                                    reinterpret_cast<const __m128i *>(sum_lo + j + pic->width));
+                                const __m128i l_lo = _mm_loadu_si128(reinterpret_cast<const __m128i *>(sum_lo + j));
+                                const __m128i region_sums =
+                                    _mm_sub_epi32(_mm_sub_epi32(r_hi, l_hi), _mm_sub_epi32(r_lo, l_lo));
+                                const __m128i reject = _mm_or_si128(_mm_cmpgt_epi32(vmin, region_sums),
+                                                                     _mm_cmpgt_epi32(region_sums, vmax));
+                                const int reject_mask = _mm_movemask_ps(_mm_castsi128_ps(reject));
+                                for (int k = 0; k < 4; ++k) {
+                                    if (reject_mask & (1 << k))
+                                        continue;
+                                    if (gray_sad_tile_lower_bound_exceeds(sum_base, sum_stride, j + k, i,
+                                                                          gray_sad_coarse_tiles, gray_max_err))
+                                        continue;
+                                    // The fine stage resets its own accumulator; the overlapping bounds are never added.
+                                    if (gray_sad_tile_lower_bound_exceeds(sum_base, sum_stride, j + k, i,
+                                                                          gray_sad_fine_tiles, gray_max_err))
+                                        continue;
+                                    if (real_match_gray_sad(_gray.ptr(i) + j + k, _gray.width, pgimg, gray_max_err))
+                                        vp.push_back(point_t(j + k + _x1 + _dx, i + _y1 + _dy));
+                                }
+                            }
+                            // Incomplete SIMD groups retain the original scalar quick-check and SAD path.
+                            for (; j < block.x2; ++j) {
+                                if (real_match(j, i, pgimg, match->gray_norm, sim, gray_reject_slack, gray_max_err))
+                                    vp.push_back(point_t(j + _x1 + _dx, i + _y1 + _dy));
+                            }
+                        }
+                    } else {
+                        for (int i = block.y1; i < block.y2; ++i) {
+                            for (int j = block.x1; j < block.x2; ++j) {
+                                if (real_match(j, i, pgimg, match->gray_norm, sim, gray_reject_slack, gray_max_err))
+                                    vp.push_back(point_t(j + _x1 + _dx, i + _y1 + _dy));
+                            }
+                        }
+                    }
                     return vp;
                 },
                 blocks[i], pic, use_ts_match, sim));
@@ -1439,35 +1639,7 @@ long ImageSearchAlgorithms::real_match(long x, long y, ImageBin *timg, int tnorm
     // quick check
     if ((double)abs(tnorm - region_sum(x, y, x + timg->width, y + timg->height)) > reject_slack)
         return 0;
-    int err = 0;
-    // 逐像素 SAD → SSE2 _mm_sad_epu8（每次算 16 个无符号字节的绝对差之和，结果落在两个 64 位半区）。
-    // 灰度匹配里 err 是 |差| 的累加，正好对应 U8 的 SAD 语义，无需饱和/转换，数值逐位等价。
-    // 行级早退语义保持不变（仍旧是"这一行累加完再看是否超限"）。
-    const int tw = timg->width;
-    const int tw16 = tw & ~15;
-    const unsigned char *src_row = _gray.ptr(y) + x;
-    for (int i = 0; i < timg->height; i++) {
-        const unsigned char *p1 = src_row;
-        src_row += _gray.width;
-        const unsigned char *p2 = timg->ptr(i);
-        int j = 0;
-        __m128i acc = _mm_setzero_si128();
-        for (; j < tw16; j += 16) {
-            const __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i *>(p1 + j));
-            const __m128i b = _mm_loadu_si128(reinterpret_cast<const __m128i *>(p2 + j));
-            acc = _mm_add_epi64(acc, _mm_sad_epu8(a, b));
-        }
-        // 收尾：横向把两个 64 位半区拼起来落到整数
-        const __m128i lo = _mm_shuffle_epi32(acc, _MM_SHUFFLE(1, 0, 1, 0));
-        const __m128i sum64 = _mm_add_epi64(acc, lo);
-        err += static_cast<int>(_mm_cvtsi128_si64(sum64));
-        for (; j < tw; ++j)
-            err += abs(static_cast<int>(p1[j]) - static_cast<int>(p2[j]));
-        if (err > maxErr)
-            return 0;
-    }
-
-    return 1;
+    return real_match_gray_sad(_gray.ptr(y) + x, _gray.width, timg, maxErr);
 }
 
 void ImageSearchAlgorithms::build_colbits() {
@@ -1488,27 +1660,6 @@ void ImageSearchAlgorithms::build_colbits() {
         for (int x = 0; x < w; ++x) {
             if (row[x])
                 _colbits[static_cast<size_t>(x) * static_cast<size_t>(_colbits_words) + word] |= bit;
-        }
-    }
-}
-
-void ImageSearchAlgorithms::record_sum(const ImageBin &gray) {
-    // 为了减少边界判断，这里多多加一行一列
-    _sum.create(gray.width + 1, gray.height + 1);
-    _sum.fill(0);
-    int m = _sum.height;
-    int n = _sum.width;
-    for (int i = 1; i < m; i++) {
-        for (int j = 1; j < n; j++) {
-            int s = 0;
-
-            s += _sum.at<int>(i - 1, j);
-
-            s += _sum.at<int>(i, j - 1);
-
-            s -= _sum.at<int>(i - 1, j - 1);
-            s += (int)gray.at(i - 1, j - 1);
-            _sum.at<int>(i, j) = s;
         }
     }
 }
@@ -2165,8 +2316,6 @@ void ImageSearchAlgorithms::_bin_ocr(const Dictionary &dict, std::map<point_t, o
                                 err = 1;
                                 break;
                             }
-                        }
-                        matched = (err == 0) ? 1 : 0;
                         }
                         matched = (err == 0) ? 1 : 0;
                     } else {

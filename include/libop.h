@@ -1604,12 +1604,6 @@ class OP_API Op {
     void DisableCloseDisplayAndSleep(_Out_ long *ret);
     // 恢复默认电源行为（清掉本线程的 ExecutionState）。ret=1 成功。
     void EnablePowerSave(_Out_ long *ret);
-    // 字体平滑是否开启（1=开 0=关 -1=失败）。
-    void CheckFontSmooth(_Out_ long *ret);
-    // 设置字体平滑（enable 非 0 开启）。ret=1 成功。
-    void SetFontSmooth(_In_ int enable, _Out_ long *ret);
-    // 字体平滑类型（1=标准 2=ClearType）。
-    void CheckFontSmoothType(_Out_ long *ret);
     // 系统是否支持硬件虚拟化（Intel VT-x / AMD-V）；ret=1 支持。
     void IsSurrpotVt(_Out_ long *ret);
     // 关闭 UAC 的注册表开关（需重启生效，需管理员）：enable=1 关闭，0 开启。

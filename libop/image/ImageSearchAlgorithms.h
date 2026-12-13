@@ -135,20 +135,10 @@ class ImageSearchAlgorithms {
     // 转成"每列一个 32 位字"的位矩阵，于是每列只需 一次打包 + 一次 popcount(XOR) 就知道该列
     // 有几个像素不同 —— 宽度方向变成每列 1~2 个指令，实测模糊 OCR 4~6 倍。
     // 只对 h<=32 且 w<=64 的字条启用（点阵字库实际全在此范围内），其余走原逐像素实现。
-    std::vector<unsigned int> _colbits; // (width) * _colbits_words 个 32 位字
-    int _colbits_words = 0;
-
-    // 把 _binary 转成按列的位矩阵（每次 bin_ocr 调一次，O(w*h/32)）。
-    void build_colbits();
-    // 取第 x 列、自 py 起 h 个像素的位（低 h 位有效；h<=32）。
-    inline unsigned int extract_col(int x, int py, int h) const {
-        const unsigned int *col = _colbits.data() + static_cast<size_t>(x) * _colbits_words;
-        const int w0 = py >> 5, sh = py & 31;
-        unsigned int v = col[w0] >> sh;
-        if (sh != 0 && w0 + 1 < _colbits_words)
-            v |= col[w0 + 1] << (32 - sh);
-        return v;
-    }
+    //
+    // 2026-12-12 合并：本优化在 opt2（模糊匹配 popcount 路线）与 master（精确匹配全等路线）
+    // 上各演进了一版，此处统一保留 master 版 _colbits/extract_col（下文 182 行起），
+    // 因为精确匹配路径依赖其"调用方自行掩码"的语义，且带 _colbits_words==0 空值防御。
 
     // 透明图匹配
     template <bool nodfcolor>

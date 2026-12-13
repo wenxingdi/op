@@ -126,6 +126,8 @@ bool parse_vmware_input_mode(const std::wstring &s, op::net::vmware::GrabPolicy 
     const std::wstring prefix = L"vmware.";
     if (low.rfind(prefix, 0) != 0)
         return false;
+    if (low.rfind(L"vmware.grab=", 0) == 0)
+        return op::net::vmware::ParseGrabPolicy(low, policy);
     return op::net::vmware::ParseGrabPolicy(low.substr(prefix.size()), policy);
 }
 

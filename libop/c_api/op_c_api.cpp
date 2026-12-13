@@ -3845,25 +3845,6 @@ int OP_CALL OpEnablePowerSave(op_handle handle, int *ret) {
     return call_ret_with_output(handle, ret, [](op::Op &op, long *r) { op.EnablePowerSave(r); });
 }
 
-int OP_CALL OpCheckFontSmooth(op_handle handle, int *ret) {
-    out_int(ret, -1);
-    return call_ret(handle, [&](op::Op &op, long *r) {
-        op.CheckFontSmooth(r);
-        out_int(ret, *r);
-    });
-}
-
-int OP_CALL OpSetFontSmooth(op_handle handle, int enable, int *ret) {
-    return call_ret_with_output(handle, ret, [enable](op::Op &op, long *r) { op.SetFontSmooth(enable, r); });
-}
-int OP_CALL OpCheckFontSmoothType(op_handle handle, int *ret) {
-    out_int(ret, -1);
-    return call_ret(handle, [&](op::Op &op, long *r) {
-        op.CheckFontSmoothType(r);
-        out_int(ret, *r);
-    });
-}
-
 int OP_CALL OpIsSurrpotVt(op_handle handle, int *ret) {
     return call_ret_with_output(handle, ret, [](op::Op &op, long *r) { op.IsSurrpotVt(r); });
 }

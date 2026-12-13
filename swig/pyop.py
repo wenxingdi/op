@@ -741,6 +741,18 @@ class Op(object):
     def InputRecordGetPath(self):
         return _pyop.Op_InputRecordGetPath(self)
 
+    def InputRecordSystem(self, action, path):
+        return _pyop.Op_InputRecordSystem(self, action, path)
+
+    def InputRecordSystemEx(self, action, path, opts):
+        return _pyop.Op_InputRecordSystemEx(self, action, path, opts)
+
+    def SetPlaybackSmooth(self, enable):
+        return _pyop.Op_SetPlaybackSmooth(self, enable)
+
+    def GetPlaybackSmooth(self):
+        return _pyop.Op_GetPlaybackSmooth(self)
+
     def InputPlayback(self, action, path, speed, loop):
         return _pyop.Op_InputPlayback(self, action, path, speed, loop)
 
@@ -1469,15 +1481,6 @@ class Op(object):
 
     def EnablePowerSave(self):
         return _pyop.Op_EnablePowerSave(self)
-
-    def CheckFontSmooth(self):
-        return _pyop.Op_CheckFontSmooth(self)
-
-    def SetFontSmooth(self, enable):
-        return _pyop.Op_SetFontSmooth(self, enable)
-
-    def CheckFontSmoothType(self):
-        return _pyop.Op_CheckFontSmoothType(self)
 
     def IsSurrpotVt(self):
         return _pyop.Op_IsSurrpotVt(self)

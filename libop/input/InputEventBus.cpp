@@ -20,6 +20,7 @@
 
 #include <Windows.h>
 
+
 #include "InputEventBus.h"
 #include "TrajectoryResample.h"
 #include "mouse/WinMouse.h"
@@ -611,7 +612,33 @@ struct SharedBusSlot {
     void *impl; // 指向首个模块内的 InputEventBus 实例
     // 由持有实例的模块填好；emit 等热路径通过它跨模块调用，避免跨 CRT 碰容器。
     void (*emit_fn)(void *bus, long owner_id, const InputEvent *event);
+    // 属主模块的身份标记（属主模块里一个文件级函数的地址）。
+    // 为什么需要它（2026-12-12 组合回归崩溃根因）：`instance().record_start()` 这类
+    // **非虚成员**调用，代码跑在**调用方模块**的 CRT 里，而 this 指向属主模块的对象 ——
+    // `this == slot->impl` 并不能说明"当前正在执行的代码"就属于属主模块。各模块拿自己
+    // 的 &bus_module_marker 与槽里的比对，不同就必须转发，不能本地执行。
+    void *owner_marker;
+    // 录制接口同样必须在属主模块里执行：FILE* 是 CRT 私有对象，A 模块 _wfopen 得到的
+    // fd 在 B 模块的 lowio 表里不存在，B 模块的 fflush 会走 _invalid_parameter →
+    // _invoke_watson → fastfail 0xC0000409（本次组合回归的实测崩溃点）。
+    long (*record_start_fn)(void *bus, const wchar_t *path, long *ret);
+    long (*record_stop_fn)(void *bus, wchar_t *path_buf, long path_cap);
 };
+
+// 各编译单元（exe / 每个 DLL）各持一份地址，正好当模块指纹用。
+void bus_module_marker() {}
+
+long record_start_thunk(void *self, const wchar_t *path, long *ret) {
+    return static_cast<InputEventBus *>(self)->record_start(path ? path : L"", ret);
+}
+
+long record_stop_thunk(void *self, wchar_t *path_buf, long path_cap) {
+    std::wstring stopped;
+    const long written = static_cast<InputEventBus *>(self)->record_stop(stopped);
+    if (path_buf && path_cap > 0)
+        ::wcsncpy_s(path_buf, static_cast<size_t>(path_cap), stopped.c_str(), _TRUNCATE);
+    return written;
+}
 
 constexpr unsigned long kBusMagic = 0x4F504255u; // 'OPBU'
 
@@ -665,6 +692,9 @@ InputEventBus &shared_input_event_bus() {
     if (::InterlockedCompareExchangePointer(&slot->impl, static_cast<void *>(&owner), expected) == nullptr) {
         slot->magic = kBusMagic;
         slot->emit_fn = kEmitThunk;
+        slot->owner_marker = reinterpret_cast<void *>(&bus_module_marker);
+        slot->record_start_fn = &record_start_thunk;
+        slot->record_stop_fn = &record_stop_thunk;
         return owner;
     }
     return *static_cast<InputEventBus *>(slot->impl);
@@ -696,6 +726,14 @@ void InputEventBus::set_monitor(InputMonitorCallback cb, void *user) {
 }
 
 long InputEventBus::record_start(const std::wstring &path, long *ret) {
+    // 本函数是非虚成员：调用方模块的代码在跑，但 Impl 可能属于另一个模块。
+    // FILE* 与 std::wstring 都是 CRT 私有资源，必须转发给属主模块执行（判定依据见
+    // SharedBusSlot::owner_marker 的注释；2026-12-12 组合回归 fastfail 即此坑）。
+    if (SharedBusSlot *slot = shared_slot()) {
+        if (slot->impl && slot->owner_marker != reinterpret_cast<void *>(&bus_module_marker) &&
+            slot->record_start_fn)
+            return slot->record_start_fn(slot->impl, path.c_str(), ret);
+    }
     std::lock_guard<std::mutex> lk(impl_->record_mutex);
     if (impl_->record_file) {
         // 已在录制：拒绝，而不是悄悄截断前一段。脚本误写成两次 Start 时，
@@ -728,6 +766,16 @@ long InputEventBus::record_start(const std::wstring &path, long *ret) {
 }
 
 long InputEventBus::record_stop(std::wstring &out_path) {
+    // 与 record_start 同理：fclose 必须与 _wfopen 同属一个 CRT，否则句柄校验失败。
+    if (SharedBusSlot *slot = shared_slot()) {
+        if (slot->impl && slot->owner_marker != reinterpret_cast<void *>(&bus_module_marker) &&
+            slot->record_stop_fn) {
+            wchar_t buf[4096] = {};
+            const long written = slot->record_stop_fn(slot->impl, buf, 4096);
+            out_path = buf;
+            return written;
+        }
+    }
     std::lock_guard<std::mutex> lk(impl_->record_mutex);
     out_path = impl_->record_path;
     if (!impl_->record_file)

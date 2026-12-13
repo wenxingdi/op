@@ -1387,11 +1387,6 @@ OP_C_API int OP_CALL OpDisablePowerSave(op_handle handle, int *ret);
 OP_C_API int OP_CALL OpDisableScreenSave(op_handle handle, int *ret);
 OP_C_API int OP_CALL OpDisableCloseDisplayAndSleep(op_handle handle, int *ret);
 OP_C_API int OP_CALL OpEnablePowerSave(op_handle handle, int *ret);
-/* 字体平滑：CheckFontSmooth *ret 1=开 / 0=关 / -1=失败；
- * CheckFontSmoothType *ret 1=标准 / 2=ClearType / -1=失败；SetFontSmooth enable 非 0 开启。 */
-OP_C_API int OP_CALL OpCheckFontSmooth(op_handle handle, int *ret);
-OP_C_API int OP_CALL OpSetFontSmooth(op_handle handle, int enable, int *ret);
-OP_C_API int OP_CALL OpCheckFontSmoothType(op_handle handle, int *ret);
 /* 系统硬件虚拟化支持（Intel VT-x / AMD-V）。*ret=1 支持。 */
 OP_C_API int OP_CALL OpIsSurrpotVt(op_handle handle, int *ret);
 /* 关 UAC：enable 1=关闭（EnableLUA=0）0=开启。写 HKLM 需管理员，*ret=1 已写入但**需重启生效**。 */

@@ -773,10 +773,6 @@ def _bind(dll: ctypes.WinDLL) -> ctypes.WinDLL:
         ("OpDisableScreenSave", c_int, [op_handle, c_int_p]),
         ("OpDisableCloseDisplayAndSleep", c_int, [op_handle, c_int_p]),
         ("OpEnablePowerSave", c_int, [op_handle, c_int_p]),
-        # 字体平滑：Check* 的 *ret 1=开/0=关/-1=失败，类型 1=标准 2=ClearType
-        ("OpCheckFontSmooth", c_int, [op_handle, c_int_p]),
-        ("OpSetFontSmooth", c_int, [op_handle, c_int, c_int_p]),
-        ("OpCheckFontSmoothType", c_int, [op_handle, c_int_p]),
         ("OpIsSurrpotVt", c_int, [op_handle, c_int_p]),
         # 高危（写注册表 / 真的关机），按要求带审计日志
         ("OpSetUAC", c_int, [op_handle, c_int, c_int_p]),

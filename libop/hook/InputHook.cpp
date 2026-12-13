@@ -16,6 +16,7 @@
 #include <array>
 #include <atomic>
 #include <atlbase.h>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <mutex>
@@ -448,16 +449,24 @@ bool load_dinput_vtables() {
         } while (::GetTickCount() - t0 < 300);
     }
     CComPtr<IDirectInput8W> directInput;
-    if (directInput8Create(::GetModuleHandle(NULL), DIRECTINPUT_VERSION, OP_IID_IDirectInput8W,
-                           reinterpret_cast<void **>(&directInput), NULL) < 0) {
-        setlog("DirectInput8Create failed");
+    const HRESULT direct_input_hr =
+        directInput8Create(::GetModuleHandle(NULL), DIRECTINPUT_VERSION, OP_IID_IDirectInput8W,
+                           reinterpret_cast<void **>(&directInput), NULL);
+    if (direct_input_hr < 0) {
+        char diagnostic[128];
+        std::snprintf(diagnostic, sizeof(diagnostic), "DirectInput8Create failed hr=0x%08lX\n",
+                      static_cast<unsigned long>(direct_input_hr));
+        ::OutputDebugStringA(diagnostic);
+        setlog("DirectInput8Create failed hr=0x%08lX", static_cast<unsigned long>(direct_input_hr));
         return false;
     }
 
     CComPtr<IDirectInputDevice8W> mouse;
     CComPtr<IDirectInputDevice8W> keyboard;
-    const bool mouse_ok = directInput->CreateDevice(OP_GUID_SysMouse, &mouse, NULL) >= 0;
-    const bool keyboard_ok = directInput->CreateDevice(OP_GUID_SysKeyboard, &keyboard, NULL) >= 0;
+    const HRESULT mouse_hr = directInput->CreateDevice(OP_GUID_SysMouse, &mouse, NULL);
+    const HRESULT keyboard_hr = directInput->CreateDevice(OP_GUID_SysKeyboard, &keyboard, NULL);
+    const bool mouse_ok = mouse_hr >= 0;
+    const bool keyboard_ok = keyboard_hr >= 0;
 
     if (mouse_ok) {
         g_mouseVtablePtr = *(void ***)mouse.p;
@@ -469,7 +478,13 @@ bool load_dinput_vtables() {
     }
 
     if (!mouse_ok && !keyboard_ok) {
-        setlog("DirectInput device creation failed");
+        char diagnostic[192];
+        std::snprintf(diagnostic, sizeof(diagnostic),
+                      "DirectInput device creation failed mouse_hr=0x%08lX keyboard_hr=0x%08lX\n",
+                      static_cast<unsigned long>(mouse_hr), static_cast<unsigned long>(keyboard_hr));
+        ::OutputDebugStringA(diagnostic);
+        setlog("DirectInput device creation failed mouse_hr=0x%08lX keyboard_hr=0x%08lX",
+               static_cast<unsigned long>(mouse_hr), static_cast<unsigned long>(keyboard_hr));
         return false;
     }
     return true;
@@ -957,9 +972,20 @@ int InputHook::setup(HWND hwnd) {
     hook_raw_input();
     enable_input_hooks();
 
+    ::SetLastError(ERROR_SUCCESS);
     g_rawWindowProc =
         reinterpret_cast<WNDPROC>(::SetWindowLongPtr(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(opWndProc)));
+    const DWORD wndproc_error = ::GetLastError();
     if (!g_rawWindowProc) {
+        char diagnostic[192];
+        std::snprintf(diagnostic, sizeof(diagnostic),
+                      "InputHook SetWindowLongPtr(GWLP_WNDPROC) failed hwnd=%p error=%lu (0x%08lX)\n",
+                      static_cast<void *>(hwnd), static_cast<unsigned long>(wndproc_error),
+                      static_cast<unsigned long>(wndproc_error));
+        ::OutputDebugStringA(diagnostic);
+        setlog("InputHook SetWindowLongPtr(GWLP_WNDPROC) failed hwnd=%p error=%lu (0x%08lX)",
+               static_cast<void *>(hwnd), static_cast<unsigned long>(wndproc_error),
+               static_cast<unsigned long>(wndproc_error));
         release();
         return 0;
     }

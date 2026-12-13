@@ -539,27 +539,6 @@ void op::Op::EnablePowerSave(long *ret) {
     internal::set_result(ret, ::SetThreadExecutionState(ES_CONTINUOUS) != 0 ? 1L : 0L);
 }
 
-void op::Op::CheckFontSmooth(long *ret) {
-    internal::set_result(ret, -1L);
-    BOOL enabled = FALSE;
-    if (::SystemParametersInfoW(SPI_GETFONTSMOOTHING, 0, &enabled, 0))
-        internal::set_result(ret, enabled ? 1L : 0L);
-}
-
-void op::Op::SetFontSmooth(int enable, long *ret) {
-    internal::set_result(ret, 0L);
-    const BOOL ok = ::SystemParametersInfoW(SPI_SETFONTSMOOTHING, enable ? TRUE : FALSE, nullptr,
-                                            SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
-    internal::set_result(ret, ok ? 1L : 0L);
-}
-
-void op::Op::CheckFontSmoothType(long *ret) {
-    internal::set_result(ret, -1L);
-    UINT type = 0;
-    if (::SystemParametersInfoW(SPI_GETFONTSMOOTHINGTYPE, 0, &type, 0))
-        internal::set_result(ret, static_cast<long>(type));
-}
-
 // ---- 权限相关（高危，均写审计日志）----
 
 void op::Op::IsSurrpotVt(long *ret) {
