@@ -29,10 +29,19 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "bui
 from _root import repo_root  # noqa: E402
 
 REMOTE = "https://github.com/wenxingdi/op.git"
-# GCM 路径随 PortableGit 版本变动（1.2.0 → 装到 WorkBuddy vendor 目录…），硬编码会失效。
-# 故按顺序探测候选；也可用环境变量 GCM_PATH 指定。
+# GCM 路径随 PortableGit 版本变动（1.2.0 → 1.3.0 → vendor 目录…），硬编码会失效。
+# 所以先按版本目录**降序扫描**（不写死版本号），再退回两个历史硬编码位置；
+# 也可用环境变量 GCM_PATH 指定。
+_PORTABLE_GIT = r"C:\Users\lc\.workbuddy\binaries\PortableGit\versions"
+_gcm_scan = []
+if os.path.isdir(_PORTABLE_GIT):
+    for _ver in sorted(os.listdir(_PORTABLE_GIT), reverse=True):
+        _p = os.path.join(_PORTABLE_GIT, _ver, "mingw64", "bin", "git-credential-manager.exe")
+        if os.path.isfile(_p):
+            _gcm_scan.append(_p)
 GCM = next((p for p in filter(None, [
     os.environ.get("GCM_PATH"),
+    *_gcm_scan,
     r"C:\Users\lc\.workbuddy\binaries\PortableGit\versions\1.2.0\mingw64\bin\git-credential-manager.exe",
     r"D:\Program Files\WorkBuddy\resources\vendor\PortableGit\mingw64\bin\git-credential-manager.exe",
 ]) if os.path.isfile(p)), None)
@@ -54,11 +63,21 @@ def main():
     ap.add_argument("--dir", default=None, help="仓库目录（默认自动向上找 .git）")
     ap.add_argument("--branch", default="master")
     ap.add_argument("--remote", default=REMOTE)
+    ap.add_argument("--no-proxy", action="store_true",
+                    help="清空 HTTP(S)_PROXY 并禁用 git 代理走直连（WorkBuddy 会话内置的 "
+                         "127.0.0.1:11999 代理对 github.com 返回 502，直连反而通）")
     a = ap.parse_args()
 
     repo = os.path.abspath(a.dir) if a.dir else repo_root()
     TOK = token()
     scrub = [(TOK, "***"), (TOK[:12], "***")]
+
+    env = dict(os.environ)
+    gitcfg = []
+    if a.no_proxy:
+        for k in ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+            env.pop(k, None)
+        gitcfg = ["-c", "http.proxy=", "-c", "https.proxy="]
 
     def safe(s: str) -> str:
         for x, y in scrub:
@@ -67,6 +86,7 @@ def main():
         return s
 
     def git(*args, **kw):
+        kw.setdefault("env", env)
         return subprocess.run(["git", "-C", repo, *args], capture_output=True,
                               text=True, encoding="utf-8", errors="replace", **kw)
 
@@ -79,7 +99,7 @@ def main():
     auth = re.sub(r"^https://", "https://wenxingdi:%s@" % TOK, a.remote)
     ok = False
     for attempt in (1, 2, 3):
-        r = git("-c", "credential.helper=", "push", auth, a.branch)
+        r = git(*gitcfg, "-c", "credential.helper=", "push", auth, a.branch)
         print("[push try%d] exit=%d" % (attempt, r.returncode))
         if r.returncode == 0:
             print(safe((r.stderr or r.stdout).strip()))
@@ -94,7 +114,7 @@ def main():
     # `credential.helper=` 同样必要（避免派生 GCM 子进程崩掉 git）。
     remote = ""
     for attempt in range(1, 6):
-        r = git("-c", "credential.helper=", "ls-remote", auth, "refs/heads/%s" % a.branch)
+        r = git(*gitcfg, "-c", "credential.helper=", "ls-remote", auth, "refs/heads/%s" % a.branch)
         out = r.stdout.strip()
         if out:
             remote = out.split()[0]
