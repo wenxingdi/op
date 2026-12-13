@@ -3,6 +3,36 @@
 > 基线：上游 0.4.8.3（6d6b285，2026-07-07）。以下为本仓库自有迭代记录。
 > 位置：`docs/CHANGELOG.md`（已纳入版本库，每次 fix/feat 提交后追加）；`doc2/CHANGELOG.md` 为历史副本（doc2/ 在 .gitignore）。
 
+### 2026-12-13 fix：模块名"省略扩展名"口径统一到三条出口（`GetModuleSize` / `GetModuleBaseAddr` / `OpGetRemoteApiAddress`）
+
+紧接上一条：`OpGetRemoteApiAddress` 修好后，同一族缺陷还有**两个出口**没改，而且它们各自
+对本进程与远程给出不同结果：
+
+| 出口 | 底层 | `hwnd=0` 传 `kernel32` | `hwnd!=0` 传 `kernel32` |
+|---|---|---|---|
+| `OpGetModuleSize` | `EnumProcessModules` + `GetModuleBaseNameW` + `_wcsicmp` | **0**（应为 729088） | 0 |
+| `OpGetModuleBaseAddr` | `str2address` 的 `<mod>` 语法 | 正常（loader 宽松） | **空串** |
+| `OpGetRemoteApiAddress` | — | 已修 | 已修 |
+
+三条出口的底层匹配语义本来就不同：loader（`GetModuleHandleW`）自己会试 `.dll` 再试 `.exe`；
+BlackBone 的模块表是 `(精确名, 架构)` 作 key 查 map；`GetModuleBaseNameW` 返回磁盘真实文件名后
+由调用方 `_wcsicmp` 精确比较。后两者**都不补后缀**。
+
+修复：抽出文件内静态 `normalize_module_name()`（无 `.` ⇒ 补 `.dll`），三条出口共用。
+⚠ 仍然**不能**写成"先查原名、失败再补后缀重试"（BlackBone 首次失败即污染，见上一条）；
+`str2address` 的 `<mod>` 分支同样必须在解析前一次拼对。
+
+⚠ 已知代价并用断言钉住：扩展名不是 `.dll` 的模块（`.exe` / `.sys` / `.cpl`）必须传全名。
+新增用例显式断言 `GetModuleSize(0, "op_test")` 与 `GetModuleBaseAddr(hwnd, "plain_carrier")`
+**返回 0 / 空**，避免将来有人把它当 bug「修」成猜两次后缀 —— 那会重新引入污染问题。
+
+新增用例（2 条，均已做变异自查）：
+- `MemoryExtTest.ModuleNameWithoutExtensionResolvesToSameModule`（本进程即可复现，第一道红线）
+- `MemoryRemoteTest.RemoteModuleBaseAndSizeAcceptBareName`（载体进程，钉住远程 BlackBone 路径）
+
+变异自查：把 `normalize_module_name` 改成恒等 → 两条同时红（本进程 `0` vs `729088`；
+远程基址 `""` vs `7FFCB75D0000`；远程大小 `0` vs `729088`），恢复后全绿。
+
 ### 2026-12-13 fix：`OpGetRemoteApiAddress` 远程分支不认省略扩展名的模块名 + 补跨进程端到端
 
 批 E 审计遗留项「9 个 API 全在 `hwnd=0` 闭环」补齐时暴露：`OpGetRemoteApiAddress(hwnd, L"kernel32", ...)`

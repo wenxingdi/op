@@ -65,8 +65,7 @@ bool json_hex(const std::wstring &json, const wchar_t *key, uintptr_t *out) {
 }
 
 // JSON 里取 "<key>":<十进制> 的值（state / protect / size）。
-bool json_uint(const std::wstring &json, const wchar_t *key, unsigned long long *out) {
-    const std::wstring needle = std::wstring(L"\"") + key + L"\":";
+bool json_uint(const std::wstring &json, const wchar_t *key, unsigned long long *out) {    const std::wstring needle = std::wstring(L"\"") + key + L"\":";
     const size_t pos = json.find(needle);
     if (pos == std::wstring::npos)
         return false;
@@ -81,6 +80,24 @@ bool json_uint(const std::wstring &json, const wchar_t *key, unsigned long long 
         return false;
     *out = value;
     return true;
+}
+
+// 纯十六进制串（无 0x 前缀，如 OpGetModuleBaseAddr 的返回）-> uintptr。
+// 与 op_test::HexU 互逆；解析失败返回 0（0 不是合法模块基址，调用方据 0 判红）。
+uintptr_t parse_hex(const std::wstring &hex) {
+    uintptr_t value = 0;
+    for (wchar_t c : hex) {
+        value <<= 4;
+        if (c >= L'0' && c <= L'9')
+            value |= static_cast<uintptr_t>(c - L'0');
+        else if (c >= L'A' && c <= L'F')
+            value |= static_cast<uintptr_t>(c - L'A' + 10);
+        else if (c >= L'a' && c <= L'f')
+            value |= static_cast<uintptr_t>(c - L'a' + 10);
+        else
+            return 0;
+    }
+    return value;
 }
 
 // plain_carrier.cpp --memmark 的靶页布局（本文件独立硬编码，改载体不改这里就该红）。
@@ -289,6 +306,49 @@ TEST_F(MemoryRemoteTest, RemoteModuleNameFormsNormalizeToSameExport) {
     EXPECT_EQ(std::wstring(OpGetRemoteApiAddress(api.handle, hwnd_, L"user32", L"GetProcAddress")), std::wstring());
     EXPECT_EQ(std::wstring(OpGetRemoteApiAddress(api.handle, hwnd_, L"plain_carrier", L"GetProcAddress")),
               std::wstring());
+}
+
+// 同一"模块名规范化"规则的另两个出口：GetModuleBaseAddr（走 str2address 的 `<mod>`
+// 语法，远程分支是 BlackBone 模块表的 map 精确查名）与 GetModuleSize（EnumProcessModules
+// + GetModuleBaseNameW + _wcsicmp 精确比较）。
+//
+// 2026-12-13 修 RemoteModuleExportAddr 时只改了那一条出口，这两条仍不认省略扩展名的
+// 模块名：实测 hwnd=0 时 `GetModuleSize(0, L"kernel32")` = 0 而全名 = 729088；
+// hwnd!=0 时 `GetModuleBaseAddr(hwnd, L"kernel32")` 返回空。三条出口各写一遍后缀逻辑
+// 迟早再漂，故统一到 normalize_module_name，本用例就是钉住"三处一致"。
+TEST_F(MemoryRemoteTest, RemoteModuleBaseAndSizeAcceptBareName) {
+    CApiHandle api;
+
+    // ① GetModuleBaseAddr：远程路径真的走 BlackBone 模块表（本进程那条靠 loader 宽松，
+    //    天然看不出问题，所以这条必须在载体进程上验）。
+    const std::wstring base_full = OpGetModuleBaseAddr(api.handle, hwnd_, L"kernel32.dll");
+    ASSERT_FALSE(base_full.empty()) << "拿不到远程 kernel32 基址";
+    EXPECT_EQ(std::wstring(OpGetModuleBaseAddr(api.handle, hwnd_, L"kernel32")), base_full)
+        << "远程基址不认省略扩展名的模块名";
+    EXPECT_EQ(std::wstring(OpGetModuleBaseAddr(api.handle, hwnd_, L"KERNEL32.DLL")), base_full)
+        << "远程基址对大小写敏感";
+
+    // ② GetModuleSize：远程 EnumProcessModules。两个名字必须给出同一非零值 ——
+    //    只判 `> 0` 是不够的：补错后缀时只要碰巧命中别的模块也会 > 0。
+    const long size_full = OpGetModuleSize(api.handle, hwnd_, L"kernel32.dll");
+    ASSERT_GT(size_full, 0) << "远程 kernel32 SizeOfImage 应当非零";
+    EXPECT_EQ(OpGetModuleSize(api.handle, hwnd_, L"kernel32"), size_full) << "远程大小不认省略扩展名的模块名";
+
+    // ③ 交叉：基址必须页对齐（PE 映像按 SectionAlignment 映射，最小 4KB）。
+    //    防止"规范化"把入参改坏后仍返回某个非零垃圾值。
+    const uintptr_t base_value = parse_hex(base_full);
+    ASSERT_NE(base_value, 0u) << "基址串无法解析: " << base_full.c_str();
+    EXPECT_EQ(base_value % 4096u, 0u) << "远程模块基址未按页对齐: " << base_full.c_str();
+
+    // ④ 反向：补 .dll 后仍不存在的模块 -> 空/0（不许"随便返回一个模块"）。
+    EXPECT_EQ(std::wstring(OpGetModuleBaseAddr(api.handle, hwnd_, L"no_such_module_xyz")), std::wstring());
+    EXPECT_EQ(OpGetModuleSize(api.handle, hwnd_, L"no_such_module_xyz"), 0);
+
+    // ⑤ 钉住已知代价：载体自己是 .exe，省略扩展名会按 .dll 补 -> 查不到。
+    //    这条**故意**断言失败语义，避免将来有人把它当 bug「修」成猜 .exe
+    //    （猜两次会重新引入 BlackBone 首次失败即污染的问题）。
+    EXPECT_EQ(std::wstring(OpGetModuleBaseAddr(api.handle, hwnd_, L"plain_carrier")), std::wstring());
+    EXPECT_GT(OpGetModuleSize(api.handle, hwnd_, L"plain_carrier.exe"), 0) << "全名 exe 必须能查到";
 }
 
 // ===================== 四、远程虚存查询与释放 =====================

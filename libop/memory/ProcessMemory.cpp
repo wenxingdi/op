@@ -657,6 +657,30 @@ bool ProcessMemory::checkaddress(const wstring &address) {
     return sk.empty();
 }
 
+// 模块名口径 —— 本文件三条查询路径（loader / BlackBone 模块表 / EnumProcessModules）
+// **必须**共用这一个函数，否则同一个 API 换个 hwnd 就给出不同结果。
+//
+// 规则：省略扩展名时按 **.dll** 补全。
+//
+// 各路径的原始语义差异（2026-12-13 实测）：
+//   · 本进程 ::GetModuleHandleW —— loader 语义，自己会先试 `.dll` 再试 `.exe`，宽松；
+//   · BlackBone ProcessModules::GetModule / GetExport —— 拿 `_modules` 的 (精确名, 架构)
+//     作 key 查 map，**不补后缀**；
+//   · EnumProcessModules + GetModuleBaseNameW —— 返回磁盘上的真实文件名，调用方
+//     `_wcsicmp` 精确比较，**不补后缀**。
+// 于是 `kernel32` 在 hwnd=0 的 GetModuleBaseAddr 正常，在 GetModuleSize 和远程
+// GetModuleBaseAddr 上全是 0/空。
+//
+// ⚠ 不能写成"先查原名，失败再补后缀重试"：BlackBone 在**同一个 Process 实例**上，
+//   第一次 GetExport/GetModule 失败之后，紧接着用正确的全名重试**仍然失败**
+//   （内部状态被污染的黑盒现象，2026-12-13 两次实测皆空）。只能首次查询前拼对。
+//
+// 代价：扩展名不是 .dll 的模块（.exe/.sys/.cpl…）必须传全名。带导出表或需要
+// 查询 SizeOfImage 的 .exe 极罕见，op 自身与系统库都在 .dll 里。
+static wstring normalize_module_name(const wstring &module) {
+    return module.find(L'.') == wstring::npos ? module + L".dll" : module;
+}
+
 size_t ProcessMemory::str2address(const wstring &caddress) {
     wstring address = caddress;
     if (!checkaddress(address))
@@ -666,7 +690,8 @@ size_t ProcessMemory::str2address(const wstring &caddress) {
     size_t idx1 = address.find(L'<');
     size_t idx2 = address.find(L'>');
     if (idx1 != wstring::npos && idx2 != wstring::npos && idx1 < idx2) {
-        auto mod_name = address.substr(idx1 + 1, idx2 - idx1 - 1);
+        // 口径统一：`<kernel32>` 与 `<kernel32.dll>` 必须等价（远程分支不补后缀）。
+        auto mod_name = normalize_module_name(address.substr(idx1 + 1, idx2 - idx1 - 1));
         HMODULE hmod = NULL;
         if (_hwnd == 0)
             hmod = ::GetModuleHandleW(mod_name.data());
@@ -968,6 +993,8 @@ uint32_t ProcessMemory::GetModuleSize(HWND hwnd, const wstring &module) {
         return 0;
     if (!prepare_process(hwnd))
         return 0;
+    // 口径统一：EnumProcessModules 给的是真实文件名，必须精确比较，故先补后缀。
+    const wstring lookup = normalize_module_name(module);
     HANDLE hp = process_handle_of(*this, _hwnd, *_active_proc);
     DWORD needed = 0;
     if (!EnumProcessModules(hp, nullptr, 0, &needed) || needed == 0)
@@ -980,7 +1007,7 @@ uint32_t ProcessMemory::GetModuleSize(HWND hwnd, const wstring &module) {
         wchar_t base_name[MAX_PATH] = {0};
         if (!GetModuleBaseNameW(hp, mod, base_name, MAX_PATH))
             continue;
-        if (_wcsicmp(base_name, module.c_str()) != 0)
+        if (_wcsicmp(base_name, lookup.c_str()) != 0)
             continue;
         MODULEINFO mi = {};
         if (!GetModuleInformation(hp, mod, &mi, sizeof(mi)))
@@ -1248,18 +1275,9 @@ std::wstring ProcessMemory::RemoteModuleExportAddr(HWND hwnd, const wstring &mod
     if (!prepare_process(hwnd))
         return L"";
 
-    // 模块名口径（两条路径共用，必须一致）：省略扩展名时按 **.dll** 补全。
-    //
-    // 为什么不直接依赖 loader 的"先 .dll 再 .exe"猜测：
-    //   ① 远程分支走 BlackBone 的模块表，是**精确名匹配**，不补后缀 —— 于是同一个 API
-    //      在 hwnd=0 与 hwnd!=0 时对同一入参给出不同结果（2026-12-13 实测：`kernel32`
-    //      远程返回空串，本进程正常）。
-    //   ② 更关键：BlackBone 在**同一 Process 实例**上，第一次 GetExport 失败之后，
-    //      紧接着用正确名字（`kernel32.dll`）重试**仍然失败**（黑盒现象，2026-12-13
-    //      实测两次都空）。所以"失败再补后缀重试"这种写法看起来对、实际完全无效，
-    //      只能在**首次查询前**一次拼对。
-    // 代价：exe 模块必须传全名（exe 带导出表本就罕见；op 需要解析的导出都在 dll 里）。
-    const wstring lookup = module.find(L'.') == wstring::npos ? module + L".dll" : module;
+    // 模块名口径（本进程 loader / BlackBone / EnumProcessModules 三条路径共用）见
+    // normalize_module_name 的定义处注释：省略扩展名按 .dll 补全，且必须首次查询前拼对。
+    const wstring lookup = normalize_module_name(module);
 
     if (!_hwnd) {
         // 本进程直接走 loader：GetModuleHandleW + GetProcAddress，不绕 BlackBone 的 PE 解析。
