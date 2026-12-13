@@ -202,6 +202,51 @@ TEST(MouseKeyTest, MoveToAndGetCursorPos) {
     cout << "Cursor Pos: " << x << "," << y << endl;
 }
 
+TEST(MouseKeyTest, GetCursorPosFollowsMessageStyleMoveTo) {
+    // 消息式通道（windows 模式）不移动真实光标：系统光标可能停在窗口外，
+    // ScreenToClient 得到的是"操作者自己的鼠标"映射到客户区（实测为负值）。
+    // 所以 GetCursorPos 必须返回本实例**发出过**的客户区坐标（与 VncMouse 同构）。
+    // 反向判据：连续三个不同目标点的回读必须各不相同——只测一次会漏掉
+    // "恒定返回某个值"的实现（旧实现返回的是系统光标映射，三点相同）。
+    op::Op op;
+    MouseEventWindow window;
+    ASSERT_TRUE(window.Create());
+
+    long ret = 0;
+    op.BindWindow((long)(intptr_t)window.hwnd, L"normal", L"windows", L"windows", 0, &ret);
+    ASSERT_EQ(ret, 1) << "BindWindow windows mode should succeed";
+
+    const POINT targets[] = {{60, 60}, {300, 200}, {700, 500}};
+    long prev_x = -1;
+    long prev_y = -1;
+    for (const POINT &p : targets) {
+        long move_ret = 0;
+        op.MoveTo(p.x, p.y, &move_ret);
+        ASSERT_EQ(move_ret, 1) << "MoveTo should succeed";
+
+        long x = 0;
+        long y = 0;
+        long get_ret = 0;
+        op.GetCursorPos(&x, &y, &get_ret);
+        EXPECT_EQ(get_ret, 1);
+        EXPECT_EQ(x, p.x) << "windows 模式回读应等于 MoveTo 的目标客户区坐标 x";
+        EXPECT_EQ(y, p.y) << "windows 模式回读应等于 MoveTo 的目标客户区坐标 y";
+        EXPECT_FALSE(x == prev_x && y == prev_y)
+            << "回读必须随 MoveTo 变化；恒定值说明读的仍是系统光标映射 (" << x << "," << y << ")";
+
+        // 同时消息确实送达靶子窗口（证明这条路径不是"只改了缓存没发消息"）
+        EXPECT_EQ(window.last_x, p.x);
+        EXPECT_EQ(window.last_y, p.y);
+
+        prev_x = x;
+        prev_y = y;
+    }
+
+    long unbind_ret = 0;
+    op.UnBindWindow(&unbind_ret);
+    EXPECT_EQ(unbind_ret, 1);
+}
+
 TEST(MouseKeyTest, GetCursorShapeDistinguishesSystemCursors) {
     op::Op op;
     std::wstring current;

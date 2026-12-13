@@ -301,6 +301,18 @@ long WinMouse::UnBind() {
 }
 
 long WinMouse::GetCursorPos(long &x, long &y) {
+    // 消息式通道不移动真实光标：系统光标可能停在窗口外或别的窗口上，
+    // ScreenToClient 得到的只是"操作者自己的鼠标"映射到客户区的值（实测常为负，
+    // 且与本实例发出的 MoveTo 毫无关系）。与 VncMouse 同构——返回我们**发出过**的
+    // 客户区坐标，让"移动后回读校验"在消息式通道上也有意义。
+    // 覆盖三条消息式路径：IN_WINDOWS、vmware 输入（复用 IN_WINDOWS）、
+    // SetSimMode(1) 下的 IN_NORMAL（MoveTo 走 SendTimeout 分支）。
+    if (_mode == INPUT_TYPE::IN_WINDOWS ||
+        (_mode == INPUT_TYPE::IN_NORMAL && _hwnd && op::internal::sim_message_mode())) {
+        x = _x;
+        y = _y;
+        return 1;
+    }
     POINT pt = {0, 0}; // 失败时输出 (0,0)，避免未初始化垃圾坐标
     BOOL ret = ::GetCursorPos(&pt);
     if (_hwnd && _hwnd != ::GetDesktopWindow()) {

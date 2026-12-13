@@ -3,6 +3,33 @@
 > 基线：上游 0.4.8.3（6d6b285，2026-07-07）。以下为本仓库自有迭代记录。
 > 位置：`docs/CHANGELOG.md`（已纳入版本库，每次 fix/feat 提交后追加）；`doc2/CHANGELOG.md` 为历史副本（doc2/ 在 .gitignore）。
 
+### 2026-12-13 fix：消息式鼠标模式下 GetCursorPos 不再返回系统光标映射
+
+`windows` 鼠标模式（含 vmware 输入、`SetSimMode(1)` 下的 `normal`）走 `SendTimeout(WM_MOUSEMOVE)`，
+**不移动真实光标**。原 `WinMouse::GetCursorPos` 仍读 `::GetCursorPos` 再 `ScreenToClient`，
+拿到的是"操作者自己的鼠标"映射到客户区的值（实测常为负，且与实例发出的 `MoveTo` 无关）。
+
+真机实测（蜀门登录窗口 `hwnd=17108218`，`display=gdi`）：
+
+| 模式 | `move(60,60)` → `get_cursor_pos` | `move(300,200)` | `move(700,500)` |
+|---|---|---|---|
+| `normal`（物理） | (60,60) | (300,200) | (700,500) |
+| `windows`（修复前） | (-771,1413) | (-771,1413) | (-771,1413) |
+| `windows`（修复后） | (60,60) | (300,200) | (700,500) |
+
+- 修法：消息式通道与 `VncMouse` 同构，返回本实例**发出过**的客户区坐标（`_x/_y`）；
+  物理通道保持原语义（读系统光标 + `ScreenToClient`）。
+- 新增断言 `MouseKeyTest.GetCursorPosFollowsMessageStyleMoveTo`：三点回读必须各自等于目标且**互不相同**
+  （只测一次会漏掉"恒定值"实现），同时断言靶子窗口的 `last_x/last_y` 证明消息真的投递了。
+- **反向验证**：临时把新分支去掉后重跑，回读恒为 (869,625)（= 物理光标映射）、断言 FAIL；恢复后 PASS。
+  过程中踩到一次假绿：`op_test.exe` **动态导入 `op_x64.dll`**，改 libop 源码后必须
+  `cp libop/*.dll tests/` 才是新实现，否则断言对着旧 DLL 跑恒过。
+- 回归：`MouseKeyTest` 整组 35 PASS；全量 957 用例（排除环境崩的 `RunAppLaunchesShortcut`）
+  922 PASS / 65 SKIP / **2 FAILED** = Hook 环境项 + `FileApiTest.ExistsCreateDeleteFolder`
+  （后者用修复前的交付件同样 FAIL，属既存红项，与本次无关）。
+- 新增探针 `scripts/probes/bind_mode_matrix.py`（display 18 模式矩阵）、
+  `scripts/probes/input_mode_matrix.py`（mouse×keypad 矩阵，含物理光标实移判定）。
+
 ### 2026-12-13 test/docs：Hook 绑定失败定性为宿主环境项（附独立探针）
 
 `HookCaptureTest.BindLoadsMissingGraphicsAndInputModulesOnDemand` 的 `d3d9=true dinput8=true bind_ret=0`
