@@ -1,3 +1,17 @@
+"""统一的本机 x64 NMake 构建入口，保留日常构建目录和位置参数 target 用法。
+
+用法：
+    python scripts/build/_wb_build.py [target ...]
+    python scripts/build/_wb_build.py --build-dir build/nmake-x64-static-Release op_c_api_x64
+
+默认目录仍为 build/nmake-x64-Release，默认目标仍为 op_x64、op_c_api_x64、op_test。
+--build-dir 的相对路径按本脚本所在仓库根解析，与调用者 cwd 无关。先解析参数，
+所以 --help 不探测工具链、不运行 dep-guard，也不调用 CMake/NMake。实际构建使用
+本机已安装的最高 MSVC x64 版本；工具链选择和环境函数也供 _configure_onedll.py 复用。
+保留头文件 dep-guard，先执行 cmake_check_build_system，再构建所选目标；任一步失败
+立即返回真实退出码。完整输出写入所选构建目录的 _wb_build_out.txt，不同步发布件。
+"""
+import argparse
 import os
 import subprocess
 import sys
@@ -5,21 +19,74 @@ import sys
 SDK = r"C:\Program Files (x86)\Windows Kits\10"
 SDK_VER = "10.0.26100.0"
 
-# 仓库根 = 本脚本上两级（scripts/build/x.py -> scripts/build -> scripts -> 根）。
-# 原先这里是硬编码 `D:\AutoPro\op-master\op\build\nmake-x64-Release`，
-# 在 op-perf（提效分支）里跑会**静默构建原始 op 仓库**，改的却是 op-perf 的源码
-# —— 表现为"改了代码但产物时间戳不变"，2026-12-10 实测踩过一次。
+# 始终使用本脚本所在仓库，避免在工作树中静默构建其他目录的源码。
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 BUILD = os.path.join(REPO, "build", "nmake-x64-Release")
+VS = r"D:\Program Files\Microsoft Visual Studio\2022\Professional"
+_VCTOOLS = os.path.join(VS, "VC", "Tools", "MSVC")
 
-# MSVC 小版本随 VS 更新会变（本机 35207 -> 35228），自动取已安装的最高版本。
-_VCTOOLS = r"D:\Program Files\Microsoft Visual Studio\2022\Professional\VC\Tools\MSVC"
-if os.path.isdir(_VCTOOLS):
-    _vers = sorted((v for v in os.listdir(_VCTOOLS) if os.path.isdir(os.path.join(_VCTOOLS, v))),
-                   reverse=True)
-    MSVC = os.path.join(_VCTOOLS, _vers[0]) if _vers else _VCTOOLS
-else:
-    MSVC = os.path.join(_VCTOOLS, "14.44.35228")
+
+def _find_msvc():
+    """按数字版本选择完整的 Hostx64/x64 工具链，不回退到猜测的小版本。"""
+    versions = []
+    if os.path.isdir(_VCTOOLS):
+        for name in os.listdir(_VCTOOLS):
+            try:
+                version = tuple(int(part) for part in name.split("."))
+            except ValueError:
+                continue
+            root = os.path.join(_VCTOOLS, name)
+            tools = os.path.join(root, "bin", "Hostx64", "x64")
+            if (os.path.isdir(os.path.join(root, "include"))
+                    and all(os.path.isfile(os.path.join(tools, tool))
+                            for tool in ("cl.exe", "link.exe", "nmake.exe"))):
+                versions.append((version, root))
+    if not versions:
+        raise FileNotFoundError("No complete MSVC x64 toolchain found under " + _VCTOOLS)
+    return max(versions)[1]
+
+
+def _repo_path(path):
+    path = os.path.expanduser(os.fspath(path))
+    return os.path.abspath(path if os.path.isabs(path) else os.path.join(REPO, path))
+
+
+def _tool_env(msvc):
+    """配置和构建复用同一套 MSVC/SDK x64 环境（包括 ATL）。"""
+    env = dict(os.environ)
+    env["INCLUDE"] = ";".join([
+        os.path.join(msvc, "include"),
+        os.path.join(msvc, "ATLMFC", "include"),
+        *(os.path.join(SDK, "Include", SDK_VER, name)
+          for name in ("um", "ucrt", "shared", "winrt", "cppwinrt")),
+    ])
+    env["LIB"] = ";".join([
+        os.path.join(msvc, "lib", "x64"),
+        os.path.join(msvc, "ATLMFC", "lib", "x64"),
+        os.path.join(SDK, "Lib", SDK_VER, "um", "x64"),
+        os.path.join(SDK, "Lib", SDK_VER, "ucrt", "x64"),
+    ])
+    env["PATH"] = os.pathsep.join([
+        os.path.join(msvc, "bin", "Hostx64", "x64"),
+        os.path.join(SDK, "bin", SDK_VER, "x64"),
+        env.get("PATH", ""),
+    ])
+    env["VCPKG_APPLOCAL_DEPS"] = "OFF"
+    env["PYTHONIOENCODING"] = "utf-8"
+    return env
+
+
+def _finish(returncode, output, log_path):
+    with open(log_path, "w", encoding="utf-8") as log:
+        log.write(output)
+    try:
+        sys.stdout.reconfigure(errors="replace")
+    except (AttributeError, ValueError):
+        pass
+    print("exit:", returncode)
+    print("log:", log_path)
+    print(output[-3000:])
+    return returncode
 
 # 头文件依赖跟踪失效的补偿（2026-11-21，详见
 # docs/2026-11/构建缺陷_改头文件不触发重编译_20261121.md）：
@@ -40,7 +107,7 @@ else:
 # 判据：只要有一个 .obj.d 是空的，就说明这套依赖跟踪不可信 -> 退回全量补偿。
 def _guard_stale_objects(build_dir):
     if os.environ.get("OP_NO_DEP_GUARD") == "1":
-        return []
+        return [], []
     depfiles = []
     for dirpath, _dirnames, filenames in os.walk(build_dir):
         for fn in filenames:
@@ -52,9 +119,7 @@ def _guard_stale_objects(build_dir):
     graph_broken = bool(empty)
     newest_hdr = 0.0
     if graph_broken:
-        hdr_roots = [os.path.join(os.path.dirname(build_dir), "libop"),
-                     os.path.join(os.path.dirname(build_dir), "include"),
-                     os.path.join(os.path.dirname(build_dir), "tests")]
+        hdr_roots = [os.path.join(REPO, name) for name in ("libop", "include", "tests")]
         for root in hdr_roots:
             for dirpath, _dirnames, filenames in os.walk(root):
                 if os.sep + "build" + os.sep in dirpath + os.sep:
@@ -82,56 +147,61 @@ def _guard_stale_objects(build_dir):
     return removed_zero, removed_hdr
 
 
-env = dict(os.environ)
-env["INCLUDE"] = ";".join(
-    [
-        MSVC + r"\include",
-        MSVC + r"\ATLMFC\include",
-        SDK + r"\Include" + "\\" + SDK_VER + r"\um",
-        SDK + r"\Include" + "\\" + SDK_VER + r"\ucrt",
-        SDK + r"\Include" + "\\" + SDK_VER + r"\shared",
-        SDK + r"\Include" + "\\" + SDK_VER + r"\winrt",
-        SDK + r"\Include" + "\\" + SDK_VER + r"\cppwinrt",
-    ]
-)
-env["LIB"] = ";".join(
-    [
-        MSVC + r"\lib\x64",
-        MSVC + r"\ATLMFC\lib\x64",
-        SDK + r"\Lib" + "\\" + SDK_VER + r"\um\x64",
-        SDK + r"\Lib" + "\\" + SDK_VER + r"\ucrt\x64",
-    ]
-)
-env["PATH"] = (
-    MSVC + r"\bin\Hostx64\x64"
-    + ";" + SDK + r"\bin" + "\\" + SDK_VER + r"\x64"
-    + ";" + env.get("PATH", "")
-)
+def main(argv=None, *, default_build_dir=BUILD, description=__doc__):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
+    parser = argparse.ArgumentParser(description=description,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--build-dir", default=default_build_dir,
+                        help="NMake build directory, relative to repository root (default: %(default)s)")
+    parser.add_argument("targets", nargs="*", metavar="target",
+                        help="NMake targets (default: op_x64 op_c_api_x64 op_test)")
+    args = parser.parse_args(argv)
+    build_dir = _repo_path(args.build_dir)
+    targets = args.targets or ["op_x64", "op_c_api_x64", "op_test"]
+    if not os.path.isfile(os.path.join(build_dir, "Makefile")):
+        print("error: no configured NMake Makefile in " + build_dir, file=sys.stderr)
+        return 2
 
-targets = sys.argv[1:] or ["op_x64", "op_test"]
+    log_path = os.path.join(build_dir, "_wb_build_out.txt")
+    output = ""
+    try:
+        msvc = _find_msvc()
+        env = _tool_env(msvc)
+        nmake = os.path.join(msvc, "bin", "Hostx64", "x64", "nmake.exe")
+        output = "MSVC: " + msvc + "\nBuild directory: " + build_dir + "\n"
+        print(output, end="")
 
-guard_zero, guard_hdr = _guard_stale_objects(BUILD)
-if guard_zero or guard_hdr:
-    print(
-        "dep-guard: forced rebuild of %d obj with empty .obj.d, %d obj older than newest header"
-        % (len(guard_zero), len(guard_hdr))
-    )
+        guard_zero, guard_hdr = _guard_stale_objects(build_dir)
+        if guard_zero or guard_hdr:
+            message = ("dep-guard: forced rebuild of %d obj with empty .obj.d, "
+                       "%d obj older than newest header"
+                       % (len(guard_zero), len(guard_hdr)))
+            print(message)
+            output += message + "\n"
 
-r = subprocess.run(
-    [os.path.join(MSVC, r"bin\Hostx64\x64\nmake.exe")]
-    + targets,
-    cwd=BUILD,
-    env=env,
-    capture_output=True,
-    text=True,
-    encoding="utf-8",
-    errors="replace",
-)
-out = (r.stdout or "") + "\n=== STDERR ===\n" + (r.stderr or "")
-open(os.path.join(BUILD, "_wb_build_out.txt"), "w", encoding="utf-8").write(out)
-print("exit:", r.returncode)
-try:
-    sys.stdout.reconfigure(errors="replace")
-except Exception:
-    pass
-print(out[-3000:])
+        configure = subprocess.run(
+            [nmake, "cmake_check_build_system"], cwd=build_dir, env=env,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+        output += ("=== CMake regeneration ===\n" + (configure.stdout or "")
+                   + "\n=== STDERR ===\n" + (configure.stderr or ""))
+        if configure.returncode:
+            print("CMake regeneration failed:", configure.returncode)
+            return _finish(configure.returncode, output, log_path)
+
+        result = subprocess.run(
+            [nmake] + targets, cwd=build_dir, env=env,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+        output += ("\n=== NMake build ===\n" + (result.stdout or "")
+                   + "\n=== STDERR ===\n" + (result.stderr or ""))
+        return _finish(result.returncode, output, log_path)
+    except OSError as error:
+        return _finish(1, output + "\nerror: " + str(error) + "\n", log_path)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

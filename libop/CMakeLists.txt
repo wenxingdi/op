@@ -122,11 +122,7 @@ if(enable_wgc)
 endif()
 
 # 时间轴模块（x64 才编）：事件定义 + 总线。关闭时连 InputEvent.h 的类型都不进构建。
-if(OP_BUILD_INPUT_TIMELINE)
-  list(APPEND OP_INPUT_SOURCES
-    "input/InputEvent.cpp"
-    "input/InputEventBus.cpp")
-endif()
+# 注意：必须放在下方 set(OP_INPUT_SOURCES ...) 之后（list(APPEND) 依赖它已存在）。
 
 set(OP_INPUT_SOURCES
   "input/mouse/WinMouse.cpp"
@@ -143,9 +139,22 @@ set(OP_INPUT_SOURCES
   "input/mouse/VncMouse.cpp"
   # 时间轴层（批 E 2026-11-22）：进程级输入事件总线 + JSONL 编解码。
   # 总线必须编进 libop：录制钩子挂在各输入后端里，后端就在这个库里。
-  # x86 下整个时间轴模块关闭（OP_BUILD_INPUT_TIMELINE=OFF，见上方 124-129 行），
+  # x86 下整个时间轴模块关闭（OP_BUILD_INPUT_TIMELINE=OFF，见上方 124-126 行），
   # 连事件类型定义一起不编；x64 下照常编入（含真人录制钩子）。
 )
+
+# ---- 时间轴模块源文件（OP_BUILD_INPUT_TIMELINE 才编）----
+# 2026-12-12 合并修正：原先这几行被放在 set(OP_INPUT_SOURCES ...) **之前**，被后者的
+# set() 整体覆盖，导致 InputEventBus 所有符号在链接期 LNK2019。必须放在后面。
+if(OP_BUILD_INPUT_TIMELINE)
+  list(APPEND OP_INPUT_SOURCES
+    "input/InputEvent.cpp"
+    "input/InputEventBus.cpp"
+    # master 侧真人录制（第八批 2026-12-10）：系统级 WH_KEYBOARD_LL/WH_MOUSE_LL 采集
+    # + 轨迹重采样。只在时间轴开启时编，x86 下整模块不参与构建。
+    "input/SystemInputRecorder.cpp"
+    "input/TrajectoryResample.cpp")
+endif()
 
 set(OP_HOOK_SOURCES
   "hook/ApiResolver.cpp"
@@ -236,27 +245,78 @@ set(OP_NETWORK_SOURCES
 # 故按「位数匹配」探测：找不到就 OP_HAS_ONNX=0，从源列表剔除这两个文件，并把
 # 宏透传给所有目标，让调用方（OcrService / YoloDetector）走「不可用」分支。
 # x64 恒为 1（行为与改造前完全一致）。
-set(_op_onnxrt_root "${CMAKE_CURRENT_SOURCE_DIR}/../build/_deps/onnxruntime")
-set(ONNXRUNTIME_DIR "")
-file(GLOB _op_onnxrt_dirs "${_op_onnxrt_root}/*")
-foreach(_d ${_op_onnxrt_dirs})
-  if(IS_DIRECTORY "${_d}/include" AND IS_DIRECTORY "${_d}/lib")
-    get_filename_component(_op_onnxrt_name "${_d}" NAME)
-    string(TOLOWER "${_op_onnxrt_name}" _op_onnxrt_name)
-    if(_op_target_is_64bit)
-      if(_op_onnxrt_name MATCHES "x64")
-        set(ONNXRUNTIME_DIR "${_d}")
-      endif()
-    else()
-      if(_op_onnxrt_name MATCHES "x86|win32")
-        set(ONNXRUNTIME_DIR "${_d}")
-      endif()
+set(OP_ONNXRUNTIME_DIR "" CACHE PATH "ONNX Runtime package root containing include/ and lib/")
+option(OP_ONNXRUNTIME_STATIC_ONLY "Require static ONNX Runtime and forbid shared fallback" OFF)
+if(NOT OP_ONNXRUNTIME_DIR STREQUAL "")
+  file(TO_CMAKE_PATH "${OP_ONNXRUNTIME_DIR}" OP_ONNXRUNTIME_DIR)
+  get_filename_component(_op_onnxrt_explicit_name "${OP_ONNXRUNTIME_DIR}" NAME)
+  string(TOLOWER "${_op_onnxrt_explicit_name}" _op_onnxrt_explicit_name)
+  if(_op_target_is_64bit)
+    if(NOT _op_onnxrt_explicit_name MATCHES "x64")
+      message(FATAL_ERROR
+        "OP_ONNXRUNTIME_DIR package root name must identify x64 for this build: "
+        "${OP_ONNXRUNTIME_DIR}")
+    endif()
+  else()
+    if(NOT _op_onnxrt_explicit_name MATCHES "x86|win32")
+      message(FATAL_ERROR
+        "OP_ONNXRUNTIME_DIR package root name must identify x86 for this build: "
+        "${OP_ONNXRUNTIME_DIR}")
     endif()
   endif()
-endforeach()
+  if(NOT IS_DIRECTORY "${OP_ONNXRUNTIME_DIR}/include"
+     OR NOT EXISTS "${OP_ONNXRUNTIME_DIR}/include/onnxruntime_cxx_api.h"
+     OR NOT IS_DIRECTORY "${OP_ONNXRUNTIME_DIR}/lib")
+    message(FATAL_ERROR
+      "OP_ONNXRUNTIME_DIR must point to an ONNX Runtime package root containing "
+      "include/onnxruntime_cxx_api.h and lib/: ${OP_ONNXRUNTIME_DIR}")
+  endif()
+  set(ONNXRUNTIME_DIR "${OP_ONNXRUNTIME_DIR}")
+else()
+  set(_op_onnxrt_root "${CMAKE_CURRENT_SOURCE_DIR}/../build/_deps/onnxruntime")
+  set(ONNXRUNTIME_DIR "")
+  file(GLOB _op_onnxrt_dirs "${_op_onnxrt_root}/*")
+  foreach(_d ${_op_onnxrt_dirs})
+    if(IS_DIRECTORY "${_d}/include" AND IS_DIRECTORY "${_d}/lib")
+      get_filename_component(_op_onnxrt_name "${_d}" NAME)
+      string(TOLOWER "${_op_onnxrt_name}" _op_onnxrt_name)
+      if(_op_target_is_64bit)
+        if(_op_onnxrt_name MATCHES "x64")
+          if(NOT OP_ONNXRUNTIME_STATIC_ONLY OR EXISTS "${_d}/lib/onnxruntime_static.lib")
+            set(ONNXRUNTIME_DIR "${_d}")
+          endif()
+        endif()
+      else()
+        if(_op_onnxrt_name MATCHES "x86|win32")
+          if(NOT OP_ONNXRUNTIME_STATIC_ONLY OR EXISTS "${_d}/lib/onnxruntime_static.lib")
+            set(ONNXRUNTIME_DIR "${_d}")
+          endif()
+        endif()
+      endif()
+    endif()
+  endforeach()
+endif()
 if(ONNXRUNTIME_DIR)
+  if(OP_ONNXRUNTIME_STATIC_ONLY
+     AND (NOT IS_DIRECTORY "${ONNXRUNTIME_DIR}/include"
+          OR NOT EXISTS "${ONNXRUNTIME_DIR}/include/onnxruntime_cxx_api.h"
+          OR NOT IS_DIRECTORY "${ONNXRUNTIME_DIR}/lib"))
+    message(FATAL_ERROR
+      "OP_ONNXRUNTIME_STATIC_ONLY=ON requires include/onnxruntime_cxx_api.h and lib/ under "
+      "the ONNX Runtime package root: ${ONNXRUNTIME_DIR}")
+  endif()
+  if(OP_ONNXRUNTIME_STATIC_ONLY AND NOT EXISTS "${ONNXRUNTIME_DIR}/lib/onnxruntime_static.lib")
+    message(FATAL_ERROR
+      "OP_ONNXRUNTIME_STATIC_ONLY=ON but static library is missing: "
+      "${ONNXRUNTIME_DIR}/lib/onnxruntime_static.lib")
+  endif()
   set(OP_HAS_ONNX 1)
 else()
+  if(OP_ONNXRUNTIME_STATIC_ONLY)
+    message(FATAL_ERROR
+      "OP_ONNXRUNTIME_STATIC_ONLY=ON but no matching ONNX Runtime package with "
+      "onnxruntime_static.lib was found. Set OP_ONNXRUNTIME_DIR to the package root.")
+  endif()
   set(OP_HAS_ONNX 0)
   message(STATUS "ONNX Runtime unavailable for this architecture "
                  "(expect build/_deps/onnxruntime/*<arch>*): built-in OCR/YOLO disabled")
@@ -309,13 +369,8 @@ file(TO_CMAKE_PATH "${OCR_MODEL_KEYS}" OCR_MODEL_KEYS)
 # 生成是**配置期自动完成**的（每次 configure 都重跑，产出确定、不会变陈旧），
 # 不依赖有人手工先把 ocr_models_packed/ 建出来。
 #
-# ⚠ 默认 OP_OCR_EMBED_PACKED=OFF：嵌入压缩字节要求加载侧能解压。
-#   本棵树（op/master）的 libop/ocr/OnnxOcrEngine.cpp 目前是**裸读资源**，
-#   没有 XPHU 解压分支（onedll 分支才有）。若在这里直接切到 packed 目录，
-#   ORT 会拿到压缩流 → OCR 全空且不报错。故默认保持原始模型路径，
-#   切换必须显式打开且通过下面的解码器存在性检查，不存在就 FATAL_ERROR。
-# ---------------------------------------------------------------------------
-option(OP_OCR_EMBED_PACKED "Embed XPRESS-HUFF packed OCR models as resources (needs XPHU decoder in OnnxOcrEngine)" OFF)
+# 模型默认无损压缩，OnnxOcrEngine 通过 XphuDecode.h 解码回原 FP32 字节。
+option(OP_OCR_EMBED_PACKED "Embed losslessly packed FP32 OCR models" ON)
 set(_op_ocr_models_packed_dir "${CMAKE_CURRENT_SOURCE_DIR}/../build/_deps/ocr_models_packed")
 set(_op_make_packed_py "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/build/make_packed_models.py")
 set(_op_ocr_decoder_src "${CMAKE_CURRENT_SOURCE_DIR}/ocr/OnnxOcrEngine.cpp")
@@ -371,6 +426,8 @@ configure_file(
   @ONLY
 )
 set(_op_ocr_models_rc "${CMAKE_CURRENT_BINARY_DIR}/ocr_models.rc")
+set_source_files_properties("${_op_ocr_models_rc}" PROPERTIES
+  OBJECT_DEPENDS "${OCR_MODEL_DET};${OCR_MODEL_REC};${OCR_MODEL_KEYS};${OCR_MODEL_CLS}")
 
 # YOLO 模型（方案B：默认不内置，DLL 零增量）。将自训 onnx 放到
 # build/_deps/yolo_models/yolo.onnx 即在配置期自动生成 rc 并编入两个 DLL
@@ -672,6 +729,13 @@ target_include_directories(${op_c_api}
   PUBLIC "${PROJECT_SOURCE_DIR}/include"
   PRIVATE ${OP_PRIVATE_INCLUDE_DIRS}
 )
+if(MSVC AND op_size_max)
+  set_property(TARGET libop ${op_com} ${op_c_api}
+               PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+  foreach(_t ${op_com} ${op_c_api})
+    target_link_options(${_t} PRIVATE "$<$<CONFIG:Release>:/OPT:REF>" "$<$<CONFIG:Release>:/OPT:ICF>")
+  endforeach()
+endif()
 # ---- x86：C API 用 .def 以裸名导出 ------------------------------------------------
 # 背景：x86 下 OP_CALL=__stdcall，__declspec(dllexport) 导出的名字带 stdcall 装饰
 # （_OpCreate@0），而脚本/宿主按裸名 GetProcAddress("OpCreate")（上游 32 位 dll 亦是裸名）。
@@ -796,8 +860,8 @@ if(OP_HAS_ONNX)
   mmdevapi)
     endforeach()
     message(STATUS "ONNX Runtime: STATIC linking (0 extra DLL)")
-  elseif(EXISTS "${_op_onnxrt_shared}")
-    # 共享链接：+2 DLL（onnxruntime.dll + onnxruntime_providers_shared.dll），随插件分发
+  elseif(EXISTS "${_op_onnxrt_shared}" AND NOT OP_ONNXRUNTIME_STATIC_ONLY)
+    # 共享链接：+2 DLL（onnxruntime.dll + onnxruntime_providers_shared.dll）
     foreach(_t libop ${op_com} ${op_c_api})
       target_link_libraries(${_t} PRIVATE "${_op_onnxrt_shared}")
       if(EXISTS "${_op_onnxrt_prov}")
@@ -836,7 +900,12 @@ if(OP_HAS_ONNX)
             DESTINATION "${PROJECT_SOURCE_DIR}/bin/${_op_install_arch}")
     message(STATUS "ONNX Runtime: SHARED linking (+2 DLL: onnxruntime.dll, onnxruntime_providers_shared.dll)")
   else()
-    message(WARNING "Neither onnxruntime_static.lib nor onnxruntime.lib found under ${ONNXRUNTIME_DIR}/lib; built-in OCR disabled")
+    if(OP_ONNXRUNTIME_STATIC_ONLY)
+      message(FATAL_ERROR
+        "OP_ONNXRUNTIME_STATIC_ONLY=ON but static library is missing: ${_op_onnxrt_static}")
+    else()
+      message(WARNING "Neither onnxruntime_static.lib nor onnxruntime.lib found under ${ONNXRUNTIME_DIR}/lib; built-in OCR disabled")
+    endif()
   endif()
   foreach(_t libop ${op_com} ${op_c_api})
     target_compile_definitions(${_t} PRIVATE OP_HAS_ONNX=1)
