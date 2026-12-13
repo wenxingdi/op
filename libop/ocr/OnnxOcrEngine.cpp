@@ -511,13 +511,26 @@ std::string ctc_greedy(const float *out, const std::vector<int64_t> &shape,
                 if (!chars->empty() && chars->back().t1 < 0) chars->back().t1 = t - 1;
             } else {
                 if (!chars->empty() && chars->back().t1 < 0) chars->back().t1 = t - 1;
-                CharSpan cs;
-                cs.ki = best - 1; // blank=0，keys[i] 对应类别 i+1
-                cs.prob = 0.f;
-                cs.t0 = t;
-                cs.t1 = -1; // 未关闭，守到下一个 blank/切换或 T 末尾
-                cs.conf_sum = prob;
-                chars->push_back(cs);
+                // ki 的边界检查**必须**与下面 text 路径（524/536 行）一致。
+                //
+                // 2026-12-13 定位「OCR 偶发空结果」：模型输出的类别数 C 可能大于
+                // keys.size()+1（模型与字典版本不匹配，或本行 argmax 落到 padding 类上 ——
+                // 后者随进程内存布局浮点微差而偶发）。text 路径早已判 ki 范围，chars 路径
+                // 却没判，于是 ki 越界被存进 CharSpan；下游 ocr_common 里
+                // `impl.keys[cs.ki]` 是 operator[]（无检查），越界读 std::string 头 ——
+                // 指针无效时直接 AV，被 C API 的 catch(...) 吞成空串返回给调用方。
+                // 表现就是：引擎内部 8 行全识别正确，调用方拿到空串，且只在新进程偶发
+                // （同进程内存稳定）。探针 scripts/probes/probe_ocr_empty.py 可复现 ~25%。
+                const int ki = best - 1;
+                if (ki >= 0 && size_t(ki) < keys.size()) {
+                    CharSpan cs;
+                    cs.ki = ki; // blank=0，keys[i] 对应类别 i+1
+                    cs.prob = 0.f;
+                    cs.t0 = t;
+                    cs.t1 = -1; // 未关闭，守到下一个 blank/切换或 T 末尾
+                    cs.conf_sum = prob;
+                    chars->push_back(cs);
+                }
             }
         } else if (best != 0 && best != lastc) {
             int ki = best - 1; // blank=0，keys[i] 对应类别 i+1
@@ -1200,6 +1213,19 @@ int OnnxOcrEngine::ocr_common(byte *data, int w, int h, int bpp, vocr_rec_t &res
         rotated.push_back(was_rotated);
     }
     if (rois.empty()) return 0;
+    // 诊断（OP_OCR_DEBUG=1）：OCR 偶发空结果归因用（docs/2026-12/OCR偶发空结果_20261213.md）。
+    // 关键区分：boxes 有 8 个但 rois 只剩 1~2 个 ⇒ 坐标换算/裁剪把框丢在了图外；
+    //           rois 也是 8 个 ⇒ 问题在 rec 输入或解码。默认关闭，零开销。
+    if (const char *dbg = std::getenv("OP_OCR_DEBUG")) {
+        if (dbg[0] == '1') {
+            std::fprintf(stderr, "[ocrdbg] orig=%dx%d detin=%dx%d boxes=%zu rois=%zu r0=%dx%d r_last=%dx%d\n",
+                         ow, oh, rw, rh, boxes.size(), rois.size(), rois.front().w, rois.front().h,
+                         rois.back().w, rois.back().h);
+            for (size_t k = 0; k < kept.size() && k < boxes.size(); ++k)
+                std::fprintf(stderr, "[ocrdbg]   box[%zu]=(%d,%d)-(%d,%d)\n", k, kept[k].x0, kept[k].y0,
+                             kept[k].x1, kept[k].y1);
+        }
+    }
     // CLS 0/180 方向修正：批量一次 Run，180 度的 ROI 原地翻转后再进 rec。
     // 失败静默忽略保持原图。
     if (impl.cls_on) impl.cls_fix(rois);
@@ -1212,6 +1238,15 @@ int OnnxOcrEngine::ocr_common(byte *data, int w, int h, int bpp, vocr_rec_t &res
     const auto t_post = std::chrono::steady_clock::now();
 
     if (ext_out) ext_out->clear();
+    static const bool dbg_ocr = [] {
+        const char *s = std::getenv("OP_OCR_DEBUG");
+        return s && s[0] == '1';
+    }();
+    if (dbg_ocr) {
+        for (size_t i = 0; i < rois.size(); ++i)
+            std::fprintf(stderr, "[ocrdbg] rec[%zu] roi=%dx%d len=%zu text=%.48s\n", i, rois[i].w, rois[i].h,
+                         texts[i].size(), texts[i].c_str());
+    }
     int n = 0;
     for (size_t i = 0; i < rois.size(); ++i) {
         if (texts[i].empty()) continue;
@@ -1237,6 +1272,10 @@ int OnnxOcrEngine::ocr_common(byte *data, int w, int h, int bpp, vocr_rec_t &res
                 le.partial_chars = true;
                 for (const CharSpan &cs : spans[i]) {
                     ocr_char_t c;
+                    // 防御纵深：ctc_greedy 已保证 ki 在界内，但这里用的是 operator[]，
+                    // 一次越界就是 AV 并被上层 catch(...) 吞成空结果（2026-12-13 那个 bug）。
+                    // 宁可少一个字符，也不越界读。
+                    if (cs.ki < 0 || size_t(cs.ki) >= impl.keys.size()) continue;
                     c.ch = utf8_to_wstring(impl.keys[cs.ki]);
                     if (c.ch.empty()) continue; // 空串字典条目，不对应可见字形
                     c.confidence = cs.prob;
@@ -1251,6 +1290,10 @@ int OnnxOcrEngine::ocr_common(byte *data, int w, int h, int bpp, vocr_rec_t &res
                 // 这里乘 inv 除回放大并加框左偏移还原到原图坐标。
                 for (const CharSpan &cs : spans[i]) {
                     ocr_char_t c;
+                    // 防御纵深：ctc_greedy 已保证 ki 在界内，但这里用的是 operator[]，
+                    // 一次越界就是 AV 并被上层 catch(...) 吞成空结果（2026-12-13 那个 bug）。
+                    // 宁可少一个字符，也不越界读。
+                    if (cs.ki < 0 || size_t(cs.ki) >= impl.keys.size()) continue;
                     c.ch = utf8_to_wstring(impl.keys[cs.ki]);
                     // 字典里存在空串条目（空格/占位符），模型偶尔会输出它。它不对应
                     // 任何可见字形，必须丢弃：否则 chars 会比 text 多一项，且带一个

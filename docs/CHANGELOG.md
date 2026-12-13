@@ -3,6 +3,36 @@
 > 基线：上游 0.4.8.3（6d6b285，2026-07-07）。以下为本仓库自有迭代记录。
 > 位置：`docs/CHANGELOG.md`（已纳入版本库，每次 fix/feat 提交后追加）；`doc2/CHANGELOG.md` 为历史副本（doc2/ 在 .gitignore）。
 
+### 2026-12-13 fix：OCR「偶发空结果」根因修复（`ctc_greedy` chars 路径缺类别索引边界检查）
+
+结案 `后续提效方向与待办_20261211.md §4` 的遗留缺陷 #1。旧记录给的两个判读**都不成立**：
+`boxes=8 lines=2` 的 `lines/chars` 来自 `OcrLastProfile`，是**上一次**调用的残留（本次抛异常
+没更新 profile）；而 det/rec 其实**全部正常**——`OP_OCR_DEBUG=1` 实测引擎内部 8 行文本全对，
+是引擎之后的组装阶段炸的。
+
+归因链（逐层加日志钉出来）：`ocr_ex2` 进入 → `engine_ocr_filtered_ext` 进入 →
+引擎 `ocr_common` 8 行全对 → **`ocr_ext` 内抛异常** → `catch(...)` 吞掉 → 调用方拿到空串。
+`catch (const std::exception&)` 抓不到、`catch (...)` 抓得到 ⇒ **不是 std 异常，是 SEH 访问违例**。
+
+根因在 `ctc_greedy`：`text` 路径一直有 `ki < keys.size()` 检查（所以文本是对的），
+`chars` 路径却没有，越界索引直接存进 `CharSpan::ki`；下游 `ocr_common` 的
+`impl.keys[cs.ki]` 用 `operator[]` 无检查 ⇒ 越界读 `std::string` 头 ⇒ 指针无效时 AV。
+`ki` 越界源于模型输出类别数 `C` 大于 `keys.size()+1`（或本行 argmax 落到 padding 类），
+而 argmax 是否落上去取决于浮点归约末位差异——**同进程确定、跨进程才变**，故只在新进程偶发。
+
+修复：① chars 路径补 `ki` 范围检查（与 text 同口径）；② `impl.keys[cs.ki]` 两处加防御
+纵深（`continue` 跳过，宁可少一个字符也不越界）。附带修好一个契约问题：修复前 `text`
+跳过越界类而 `chars` 保留 ⇒ chars 比 text 多一项，违反 A3/A5 一一对应。
+
+复现手段：新增 `scripts/probes/probe_ocr_empty.py`（**必须每进程只跑一次**；同进程连跑
+20 次 0 坏，跨进程 ~25% 坏，`--prime` 仍坏 ⇒ 坏状态是进程级）。修复前 60 次 12 空
+（`--threads=1` 25%、`--oscale=1` 19%、`--no-warmup` 13%，与线程/缩放/warmup 均无关）。
+
+验证：跨进程探针 40 次 + 单线程档 10 次 **全部 0 空**；OCR 定向 79 PASS；全量回归
+968 用例 / 936 PASS / 30 SKIP / 2 FAILED（均为既有环境项，FAILED 集合与基线一致）。
+诊断日志保留为 `OP_OCR_DEBUG=1`（默认关闭零开销），是本次定位的全部依据。
+报告：`docs/2026-12/OCR偶发空结果_20261213.md`
+
 ### 2026-12-13 fix：模块名"省略扩展名"口径统一到三条出口（`GetModuleSize` / `GetModuleBaseAddr` / `OpGetRemoteApiAddress`）
 
 紧接上一条：`OpGetRemoteApiAddress` 修好后，同一族缺陷还有**两个出口**没改，而且它们各自

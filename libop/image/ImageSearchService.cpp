@@ -211,9 +211,17 @@ void engine_ocr_filtered(unsigned char *data, int w, int h, double sim, vocr_rec
 // （过滤时按相同条件同步剔除）。引擎不支持逐字时 ext 各元素为空结构。
 void engine_ocr_filtered_ext(unsigned char *data, int w, int h, double sim, vocr_rec_t &res,
                              vocr_line_ext_t &ext) {
+    static const bool dbg_eofe = [] {
+        const char *p = std::getenv("OP_OCR_DEBUG");
+        return p && p[0] == '1';
+    }();
+    if (dbg_eofe) std::fprintf(stderr, "[ocrdbg] eofe<-ocr_ext enter\n");
     OcrService::getInstance()->ocr_ext(data, w, h, 4, res, ext);
+    if (dbg_eofe)
+        std::fprintf(stderr, "[ocrdbg] eofe<-ocr_ext back res=%zu ext=%zu\n", res.size(), ext.size());
     // 引擎若未回填（长度不匹配），补齐成空结构以保证等长
     if (ext.size() != res.size()) ext.assign(res.size(), ocr_line_ext_t{});
+    if (dbg_eofe) std::fprintf(stderr, "[ocrdbg] eofe assign ok\n");
     // 同步过滤：按 conf 阈值同时剔除 res 与 ext，保持一一对应
     size_t out = 0;
     for (size_t i = 0; i < res.size(); ++i) {
@@ -1960,14 +1968,41 @@ long ImageSearchService::ocr_ex2(const wstring &color, double sim, std::wstring 
     s.clear();
     sim = clamp_sim_default(sim);
     auto dict = ActiveDict(_curr_idx);
+    static const bool dbg_ex2 = [] {
+        const char *p = std::getenv("OP_OCR_DEBUG");
+        return p && p[0] == '1';
+    }();
+    if (dbg_ex2)
+        std::fprintf(stderr, "[ocrdbg] ex2 enter src=%dx%d dict=%d idx=%d sim=%.3f\n", _src.width, _src.height,
+                     dict ? 1 : 0, _curr_idx, sim);
     if (!dict) {
         // 免字库路径：与 OcrEx 同源（原图直识，color 不参与）
-        if (_src.width <= 0 || _src.height <= 0)
+        if (_src.width <= 0 || _src.height <= 0) {
+            if (dbg_ex2)
+                std::fprintf(stderr, "[ocrdbg] ex2 EARLY-OUT src empty -> 返回 0（调用方拿到空串）\n");
             return 0;
+        }
         vocr_rec_t res;
         vocr_line_ext_t ext;
-        engine_ocr_filtered_ext(_src.pdata, _src.width, _src.height, sim, res, ext);
-        return build_ocr_json(res, ext, 0, 0, 0, 0, /*bbox_known=*/false, false, s);
+        try {
+            engine_ocr_filtered_ext(_src.pdata, _src.width, _src.height, sim, res, ext);
+        } catch (const std::exception &e) {
+            if (dbg_ex2)
+                std::fprintf(stderr, "[ocrdbg] EXCEPTION in engine_ocr_filtered_ext: %s\n", e.what());
+            throw;
+        } catch (...) {
+            if (dbg_ex2)
+                std::fprintf(stderr, "[ocrdbg] EXCEPTION (unknown) in engine_ocr_filtered_ext\n");
+            throw;
+        }
+        if (dbg_ex2)
+            std::fprintf(stderr, "[ocrdbg] ex2 after-filter res=%zu ext=%zu\n", res.size(), ext.size());
+        const long ret = build_ocr_json(res, ext, 0, 0, 0, 0, /*bbox_known=*/false, false, s);
+        if (dbg_ex2) {
+            std::fprintf(stderr, "[ocrdbg] ex2 src=%dx%d sim=%.3f res=%zu ext=%zu json=%zu ret=%ld head=%.40ls\n",
+                         _src.width, _src.height, sim, res.size(), ext.size(), s.size(), ret, s.c_str());
+        }
+        return ret;
     }
     // 字库路径：字库匹配无逐字信息，仅输出整行结果（chars 为空数组）
     str2pointbinaryfbk(color, sim);
