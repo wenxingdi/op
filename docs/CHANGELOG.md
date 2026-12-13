@@ -3,6 +3,41 @@
 > 基线：上游 0.4.8.3（6d6b285，2026-07-07）。以下为本仓库自有迭代记录。
 > 位置：`docs/CHANGELOG.md`（已纳入版本库，每次 fix/feat 提交后追加）；`doc2/CHANGELOG.md` 为历史副本（doc2/ 在 .gitignore）。
 
+### 2026-12-13 fix：`FindData` 系搜索真正遵守 `step`（此前 `step` 参数完全无效）
+
+批 E 断言强度审计（变异自查）发现：`FindIntRespectsStepAndCount` 里三处种入全在
+4 字节对齐偏移，**把 `step` 强制成 1 用例照样绿** —— 断言是空的。补上"奇偏移种入"
+后基线直接变红，暴露出实现缺陷：
+
+```
+step=1: 0x200, 0x2A1, 0x300, 0x400
+step=2: 0x200, 0x2A1, 0x300, 0x400   ← 奇偏移照中
+step=8: 0x200, 0x2A1, 0x300, 0x400   ← 奇偏移照中
+```
+
+根因在 `ProcessMemory.cpp::scan_chunk`：`memchr` 会把候选位置直接跳到最近的锚点字节，
+跳过去的落点不受 `i += step` 约束，于是 `step` 形同虚设。受影响面是**共用扫描器的
+全部入口**：`FindData` / `FindDataEx` / `FindInt` / `FindFloat` / `FindDouble` / `FindString`
+—— 调用方传 `step=4` 想按 4 字节网格扫，实际一直逐字节扫。
+
+修复：候选起点不在 step 网格上时把 `i` 退回该候选所在网格点，由循环 `i += step` 推进
+到下一网格点（`cand` 不整除 `step` ⇒ 下一点必 > `cand`，不会重复命中同一个锚点）。
+`step==1` 不进该分支，热路径零开销。修复后 `step=2/4/8` 均正确跳过 `0x2A1`。
+
+同轮审计：其余 7 个变异（忽略 `count`、UTF-16 去掉结尾 0、`VirtualQueryEx` 的 `base`
+不对齐、`FreeProcessMemory` 不解映射、`OpenProcess` 忽略 `hwnd`、`GetCommandLine` 返回
+固定串、`GetRemoteApiAddress` 忽略导出名）**全部被现有用例抓住**，断言有效。
+
+⚠ 两个坑记录在案：
+1. `OpFindInt` 等 C API 导出在 **`op_c_api_x64.dll`**，不在 `op_x64.dll`。改 `libop` 后只同步
+   `tests/op_x64.dll` ⇒ C API 类用例全部假绿（本轮第一次变异自查就是这么被骗的）。
+   **必须两个都拷。**
+2. `BatchENullHandleContractFailsClosed` 的 9 条 null 断言验的是 `op_c_api.cpp` 的集中守卫
+   （`call_memory_string` / `call_memory_int` 入口即返），**不是** 9 个实现各自的句柄校验
+   —— 把 `OpOpenProcess` 改成忽略 `hwnd`，这条用例仍绿（实测）。
+
+报告：`docs/2026-12/批E_内存API断言强度审计_20261213.md`
+
 ### 2026-12-13 test：批 A–F 的 81 个新 API 覆盖矩阵复核，补 4 个缺口 + 更正一条误判
 
 对 `docs/2026-12/dx缺口补齐_批A-F_20261211.md` 记录的 81 个新增 C 导出做逐 API 覆盖核对。

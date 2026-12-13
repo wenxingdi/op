@@ -317,6 +317,21 @@ TEST(MemoryTypoTest, FindIntRespectsStepAndCount) {
     // 但 0x200/0x300/0x400 本身就是 4 对齐，所以仍然全命中（这是 step 的正确语义）。
     const std::wstring stepped = OpFindInt(api.handle, 0, page.range().c_str(), 3, -7, 4, 0);
     expect_hits(stepped, {page.at(0x200), page.at(0x300), page.at(0x400)});
+
+    // ⚠ 上面这段**单独存在时是空断言**（2026-12-13 实测）：三处种入全在 4 对齐偏移，
+    // 把 step 整个忽略掉（强制 1）也照样全中，用例仍 PASS。step 的真正判据是
+    // "非网格偏移必须被跳过"，所以在 0x2A1（奇偏移）再种一个同值：
+    //   step=1 必须看到它；step=2/4/8 必须跳过它。
+    // 这条断言第一次写出来时直接抓到实现缺陷：scan_chunk 里 memchr 会把候选位置
+    // 直接跳到锚点字节，绕过了 step 网格，导致 step=8 仍返回奇偏移命中。
+    page.put(0x2A1, static_cast<int64_t>(-7));
+    expect_hits(OpFindInt(api.handle, 0, page.range().c_str(), 3, -7, 1, 0),
+                {page.at(0x200), page.at(0x2A1), page.at(0x300), page.at(0x400)});
+    for (long step : {2L, 4L, 8L}) {
+        SCOPED_TRACE(testing::Message() << "step=" << step << " 仍命中了奇偏移 0x2A1：step 网格未被遵守");
+        expect_hits(OpFindInt(api.handle, 0, page.range().c_str(), 3, -7, step, 0),
+                    {page.at(0x200), page.at(0x300), page.at(0x400)});
+    }
 }
 
 TEST(MemoryTypoTest, FindFloatAndDoubleHitOwnSlots) {

@@ -812,7 +812,17 @@ void scan_chunk(const uchar *buf, size_t buf_size, const vector<uchar> &bytes, c
             static_cast<const uchar *>(memchr(buf + from, anchor_byte, start_hi - i + 1));
         if (!p)
             break;
-        i = static_cast<size_t>(p - buf) - anchor; // i 回到特征码起点，末尾 i+=step 推进
+        const size_t cand = static_cast<size_t>(p - buf) - anchor; // 锚点对应的候选起点
+        // memchr 是"跳着找最近锚点"，会直接落在任意偏移上（2026-12-13 修）。
+        // 若不把候选起点拉回 step 网格，step 参数形同虚设：实测 step=8 时
+        // 奇偏移 0x2A1 处的命中照样被返回。这里把 i 退到候选所在网格点，
+        // 由循环的 i += step 推进到下一个网格点继续（cand 非网格点 ⇒ 下一点必 > cand，
+        // 不会与本次锚点重复命中而死循环）。
+        if (step > 1 && (cand % step) != 0) {
+            i = (cand / step) * step;
+            continue;
+        }
+        i = cand; // i 回到特征码起点，末尾 i+=step 推进
         bool ok = true;
         for (size_t j = 0; j < m; ++j) {
             if (mask[j] && buf[i + j] != bytes[j]) {
