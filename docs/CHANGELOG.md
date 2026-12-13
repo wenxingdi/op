@@ -3,6 +3,42 @@
 > 基线：上游 0.4.8.3（6d6b285，2026-07-07）。以下为本仓库自有迭代记录。
 > 位置：`docs/CHANGELOG.md`（已纳入版本库，每次 fix/feat 提交后追加）；`doc2/CHANGELOG.md` 为历史副本（doc2/ 在 .gitignore）。
 
+### 2026-12-13 perf：`FindColorEx` 补齐 SSE2 掩码，全屏找色 −70%
+
+`FindColor` / `GetColorNum` 早就用 `color_range_mask4`（一次判 4 像素、`movemask` 取位），
+但 `FindColorEx` 的"SSE2 快路径"内层仍是 `for k in 0..3 { for 每个颜色: IN_RANGE }` ——
+等于纯标量，只是外面多套了一层 4 像素循环。三条路径里只有它没吃到 SIMD。
+
+1600×900 实测（新增 `scripts/probes/bench_findcolor_scale.py`，`--iter 15` 取中位）：
+
+| 场景 | FindColor dir=0 | FindColor dir=3（标量） | **FindColorEx（改前）** | FindColorEx（改后） |
+|---|---:|---:|---:|---:|
+| 全图 miss | 0.62 ms | 1.90 ms | **3.61 ms** | **0.88 ms（−75%）** |
+| 唯一命中在末像素 | 1.13 ms | 0.002 ms* | **3.41 ms** | **0.85 ms（−75%）** |
+
+\* dir=3 从下往上扫，末像素即刻命中，属预期。miss/hit 两侧差距一致，说明原实现的 5.8x 全部来自"没走掩码"。
+
+改动（`libop/image/ImageSearchAlgorithms.cpp`，仅 `FindColorEx` 内层 19+/16-）：
+
+```cpp
+int any = 0;
+for (const auto &it : sv) any |= color_range_mask4(row + j, it.color, it.df);
+if (!any) continue;                      // 4 像素全不命中：整块跳过
+for (int k = 0; k < 4; ++k) {            // 只有掩码非零才按 k=0..3 展开
+    if (!((any >> k) & 1)) continue;     // 顺序与逐像素标量版逐位相同
+    ...                                  // 原有"先判上限、再追加坐标"逻辑原样保留
+}
+```
+
+**等价性**：`bytes` 基准 35 场景 A/B `validation` 输出逐字节相同（`status=ok, correctness_pass=True`）；
+`ImageColorTest.*` 113 项 PASS。**同进程 A/B 交替**（新增 `scripts/probes/bench_findcolor_ab.py`，
+两 DLL 同时加载、15 轮 × 15 次、逐轮求比值再取中位）消除跨进程频率漂移后：
+`miss` −74.6%、`hit_last` −75.2%，未改动的 `find_color_dir0` / `color_count` 落在 ±5~14% 噪声带内。
+
+**一并试过但回滚**：把 `color_range_mask4` 的 4 次移位迭代换成整数位折叠
+（`b & b>>1 & b>>2 & b>>3` 压到低 4 位）。同一个 A/B 探针显示 `find_color` 全 miss **+15~20%**、
+`GetColorNum` **+15~21%** ——串行依赖链破坏了原写法的 ILP，净负收益，已还原并在代码里留注释说明。
+
 ### 2026-12-13 perf：`FindPic`（单结果）接灰度级联预筛，miss 场景 −55%
 
 `FindPicExTh` 早就有 SSE2 级联预筛（整块积分图下界 → 2x2 → 4x4 → 精确 SAD），`FindPicTh` 只有标量整块下界。

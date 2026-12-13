@@ -160,6 +160,9 @@ static inline __m128i color_range_mask(__m128i px, __m128i vcolor, __m128i vdf) 
 }
 
 // 一次比较 4 个像素，返回 4 位掩码（bit k = 第 k 个像素三通道全部命中）。
+// 2026-12-13 试过改成整数位折叠（b & b>>1 & b>>2 & b>>3 再压缩），实测反而更慢：
+// find_color 全 miss +15~20%、GetColorNum +15~21%（同进程 A/B 交替，7 轮）。
+// 串行依赖链比原来 4 次独立移位迭代的 ILP 差，故保留原写法。
 static inline int color_range_mask4(const unsigned int *p, __m128i vcolor, __m128i vdf) {
     const __m128i px = _mm_loadu_si128(reinterpret_cast<const __m128i *>(p));
     const __m128i m = color_range_mask(px, vcolor, vdf);
@@ -700,24 +703,24 @@ long ImageSearchAlgorithms::FindColorEx(vector<color_df_t> &colors, double sim, 
                     }
                     break;
                 }
+                // 与 FindColor 同构：先一次求出 4 个像素的命中掩码，全不命中就整块跳过；
+                // 掩码非零才按 k=0..3 顺序展开。展开顺序与逐像素标量版逐位相同，
+                // 每个像素只记一次（首个命中色），所以输出串不受影响。
+                int any = 0;
+                for (const auto &it : sv)
+                    any |= color_range_mask4(row + j, it.color, it.df);
+                if (!any)
+                    continue;
                 for (int k = 0; k < 4; ++k) {
-                    bool hit = false;
-                    for (const auto &it : sv) {
-                        const color_t &px = reinterpret_cast<const color_t *>(row + j)[k];
-                        if (IN_RANGE(px, it.scalar_color, it.scalar_df)) {
-                            hit = true;
-                            break;
-                        }
+                    if (!((any >> k) & 1))
+                        continue;
+                    if (find_ct >= _max_return_obj_ct) {
+                        if (!retstr.empty() && retstr.back() == L'|')
+                            retstr.pop_back();
+                        return find_ct;
                     }
-                    if (hit) {
-                        if (find_ct >= _max_return_obj_ct) {
-                            if (!retstr.empty() && retstr.back() == L'|')
-                                retstr.pop_back();
-                            return find_ct;
-                        }
-                        retstr += std::to_wstring(j + k + _x1 + _dx) + L"," + std::to_wstring(i + _y1 + _dy) + L"|";
-                        ++find_ct;
-                    }
+                    retstr += std::to_wstring(j + k + _x1 + _dx) + L"," + std::to_wstring(i + _y1 + _dy) + L"|";
+                    ++find_ct;
                 }
             }
         }
