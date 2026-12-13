@@ -3,6 +3,31 @@
 > 基线：上游 0.4.8.3（6d6b285，2026-07-07）。以下为本仓库自有迭代记录。
 > 位置：`docs/CHANGELOG.md`（已纳入版本库，每次 fix/feat 提交后追加）；`doc2/CHANGELOG.md` 为历史副本（doc2/ 在 .gitignore）。
 
+### 2026-12-13 test/docs：Hook 绑定失败定性为宿主环境项（附独立探针）
+
+`HookCaptureTest.BindLoadsMissingGraphicsAndInputModulesOnDemand` 的 `d3d9=true dinput8=true bind_ret=0`
+此前只有"疑似环境"的判断，本次闭环到具体 HRESULT：
+
+- **注入侧插桩实测**（临时 `diag_trace` 写绝对路径文件，取到证据后已回滚并重编）：
+  `SetInputHook enter → setup enter(is_window=1) → AcquireMinHook OK →
+   load_dinput_vtables: DirectInput8Create hr=0x80004005 → hook_dinput FAILED → abort`。
+  即：模块按需加载成功（断言前提成立），失败点在 `DirectInput8Create` 返 `E_FAIL`，
+  随后按 P1-9 设计**故意**中止整个输入绑定 → `bind_ret=0`。
+- **对照实验**（`scripts/probes/diag_dinput_host.cpp`，不经过 op 注入的普通窗口进程，
+  真实窗口 + 消息泵 + 300ms 预热）：同一台机器上 `DirectInput8Create` 同样返回 `0x80004005`。
+  ⇒ 与 op 的按需加载/hook 路径无关，也不是静态单 DLL 引入。会话状态：
+  console/session 1、`SM_MOUSEPRESENT=1`、PnP 多个 OK 状态 HID 鼠标，排除"无输入设备"。
+- 结论：该用例属**环境门控缺失**而非产品缺陷；是否改成"宿主 DirectInput 不可用 → SKIP"待定（需显式批准，
+  避免变成"改断言让测试过"）。
+
+同批发现的两个测试基建坑（都已写进踩坑清单）：
+
+1. **直接跑 `op_test.exe` 时，注入的是 `tests/` 目录里的 DLL 副本**，不是 `libop/` 的新产物。
+   改了注入侧代码却看不到日志/行为变化，先确认 `tests/*.dll` 时间戳。
+2. **重建不逐字节可复现**：同一份源码重编，`op_c_api_x64.dll` 与交付件仅 **4 个字节**不同
+   （偏移 320 的 PE `TimeDateStamp` + 调试目录时间戳），体积与内容一致。
+   ⇒ 验收报告里的 SHA-256 只能当"某一次构建的指纹"，复现判据用体积 + 导出数 + 资源逐字节。
+
 ### 2026-12-13 docs/feat：x64 静态单 DLL 收尾（发布件同步、入口冒烟、旧工作树归档）
 
 **成品**：`build/nmake-x64-static-Release/libop/op_c_api_x64.dll` 61,832,192 B，SHA-256
