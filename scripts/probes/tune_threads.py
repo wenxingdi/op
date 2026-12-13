@@ -1,8 +1,10 @@
 """线程数细扫（gopt 固定默认 99）：确认默认 min(4,核) 是否偏保守。"""
 import glob, json, sys, time
-sys.path.insert(0, r"D:\AutoPro\op-master\op-perf\bindings\python")
+from pathlib import Path
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "bindings/python"))
 import op as opkg
-DLL = r"D:\AutoPro\op-master\onedll\build\nmake-x64-Release\libop"
+DLL = str(ROOT / "build/nmake-x64-Release/libop")
 IMGS = sorted(glob.glob("workbench/ocr_ab_assets/*.bmp"))[:10]
 res = {}
 for t in [2, 4, 6, 8, 12, 16, 0]:

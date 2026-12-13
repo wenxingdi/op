@@ -16,7 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
-REPO = Path(r"D:\AutoPro\op-master\onedll")
+REPO = Path(__file__).resolve().parents[2]
 DLL_DIR = REPO / "build" / "nmake-x64-Release" / "libop"
 BMP = REPO / "tests" / "testdata" / "yolo_task_input_320x160.bmp"
 sys.path.insert(0, str(REPO / "bindings" / "python"))

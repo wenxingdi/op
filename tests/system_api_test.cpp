@@ -179,20 +179,6 @@ TEST_F(SystemApiTest, DmCountAtLeastOne) {
     EXPECT_GE(count, 1) << "至少应有一个显示器";
 }
 
-TEST_F(SystemApiTest, FontSmoothQueryIsReversible) {
-    const int before = OpCheckFontSmooth(handle, nullptr);
-    ASSERT_TRUE(before == 0 || before == 1) << "CheckFontSmooth 应返回 0/1，实际 " << before;
-    const int type = OpCheckFontSmoothType(handle, nullptr);
-    if (type > 0)
-        EXPECT_TRUE(type < 32) << "字体平滑类型值异常: " << type;
-
-    // 写回原值，确保不改动用户设置
-    int ret = 0;
-    OpSetFontSmooth(handle, before, &ret);
-    EXPECT_EQ(ret, 1);
-    EXPECT_EQ(OpCheckFontSmooth(handle, nullptr), before) << "写回后可读值必须一致";
-}
-
 TEST_F(SystemApiTest, IsSurrpotVtReturnsZeroOrOne) {
     const int vt = OpIsSurrpotVt(handle, nullptr);
     EXPECT_TRUE(vt == 0 || vt == 1);

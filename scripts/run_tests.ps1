@@ -2,12 +2,12 @@
 # 用法: powershell -NoProfile -ExecutionPolicy Bypass -File run_tests.ps1 [-Filter "图案"] [-TimeoutSec 1800]
 # 依赖: op_x64.dll / op_c_api_x64.dll 需在 build\libop\ 下（nmake 构建产物）
 param(
-    [string]$Filter = "-*Ocr*:-*OCR*:-*Yolo*",   # 默认排除依赖外部服务的测试
+    [string]$Filter = "*",
     [string]$BuildDir = "",                       # 留空则自动探测 build\nmake-x64-Release
     # 单次运行的上限。**全量约 10~12 分钟**（676 条，含 hook/dx 载体的等待），
     # 原先硬编码 180s 会让每次全量都在中段被 Kill，表现为"汇总行缺失 + 最后一条用例无结果"，
     # 极易被误读成"某条用例挂起"。默认放宽到 30 分钟；只想跑子集时可显式传小值。
-    [int]$TimeoutSec = 1800
+    [int]$TimeoutSec = 2400
 )
 
 $ErrorActionPreference = "Stop"
@@ -82,17 +82,30 @@ if (-not $pyExe) {
 
 # 把 DLL 目录加到 PATH（op_x64.dll / op_c_api_x64.dll 在 libop\）
 $env:PATH = "$dllDir;$env:PATH"
+$tempDir = Join-Path $root "workbench\tmp"
+New-Item -ItemType Directory -Force -Path $tempDir | Out-Null
+$env:TEMP = $tempDir
+$env:TMP = $tempDir
+$env:PYTHONIOENCODING = "utf-8"
+
+# Windows searches the executable's directory before PATH.
+$testDir = Split-Path -Parent $exe
+Get-ChildItem -LiteralPath $dllDir -Filter "*.dll" | ForEach-Object {
+    Copy-Item -LiteralPath $_.FullName -Destination $testDir -Force
+}
 
 $outFile = Join-Path $BuildDir "optest_out.txt"
 $errFile = Join-Path $BuildDir "optest_err.txt"
 
-$args = @("--gtest_print_time=0")
+$xmlFile = Join-Path $BuildDir "optest_results.xml"
+$args = @("--gtest_print_time=0", "--gtest_output=xml:$xmlFile")
 if ($Filter) { $args += "--gtest_filter=$Filter" }
 
 Write-Host "运行: $exe $($args -join ' ')"
 $p = Start-Process -FilePath $exe -ArgumentList $args -NoNewWindow `
     -WorkingDirectory $root `
     -RedirectStandardOutput $outFile -RedirectStandardError $errFile -PassThru
+$processHandle = $p.Handle
 if (-not $p.WaitForExit($TimeoutSec * 1000)) {
     $p.Kill()
     Write-Error "op_test 超时(${TimeoutSec}s)被杀，输出见 $outFile（全量请留足 1800s 或用 -TimeoutSec 调大）"
@@ -103,5 +116,9 @@ if (-not $p.WaitForExit($TimeoutSec * 1000)) {
 Write-Host "=== 结果摘要 ==="
 Get-Content $outFile -Tail 12
 $code = $p.ExitCode
+if ($null -eq $code -or -not (Test-Path -LiteralPath $xmlFile)) {
+    Write-Error "Test process did not produce a complete GoogleTest result. See $errFile"
+    exit 5
+}
 Write-Host "EXIT=$code  (0=全过, 1=有失败)"
 exit $code

@@ -446,8 +446,11 @@ TEST_F(TimelineFixture, MonitorCallbackReentrancyIsGuarded) {
     sink.reenter_rearm = true;  // 每次回调都重新装弹（关键：制造持续重入）
     sink.reenter_budget = 200;  // 递归上限（护栏失效时会打到这个值）
 
-    const int inner_ret = OpMoveTo(handle, 1, 1);
-    EXPECT_EQ(1, inner_ret);
+    // 只发**一次**输入：这次是回调的触发源，期望它进回调 1 次。
+    // 2026-12-12 修正：这里原本还有一句 `OpMoveTo(handle, 1, 1)` 用来验证返回值，
+    // 但它本身也会产生事件 → 回调被调用两次 → reenter_calls 恒为 2，
+    // 与 `<= 1` 的断言矛盾（原断言把"回调触发源只有 1 次"写进了期望）。
+    // 触发源唯一化后再谈重入次数，判据才有意义。
     ret = OpMoveTo(handle, 11, 22);
     ASSERT_EQ(1, ret);
 

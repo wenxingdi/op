@@ -1,9 +1,11 @@
 """ORT 调参对比：threads × graph-opt level，测同一批图的总耗时（取最小）。"""
 import glob, json, os, sys, time
-sys.path.insert(0, r"D:\AutoPro\op-master\op-perf\bindings\python")
+from pathlib import Path
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "bindings/python"))
 import op as opkg
 
-DLL = r"D:\AutoPro\op-master\onedll\build\nmake-x64-Release\libop"
+DLL = str(ROOT / "build/nmake-x64-Release/libop")
 IMGS = sorted(glob.glob("workbench/ocr_ab_assets/*.bmp"))[:14]
 CFG = [
     ("default", ""),

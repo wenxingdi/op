@@ -745,9 +745,8 @@ TEST_F(HookCaptureTest, BindLoadsMissingGraphicsAndInputModulesOnDemand) {
         if (!has_d3d9 && !has_dinput8) {
             GTEST_SKIP() << "跨进程注入被拦截（载体里 d3d9/dinput8 均未加载），按需加载判据不成立";
         }
-        // 只加载了一半：说明按需加载**部分生效**，是真实缺陷而非环境拦截，让断言报出来，
-        // 并带上是哪一侧失败，避免只看到一行 ret != 1。
-        ADD_FAILURE() << "按需加载只完成了一侧：d3d9=" << has_d3d9 << " dinput8=" << has_dinput8
+        // 按需加载判据已部分或全部发生，但绑定仍失败；记录两侧真实模块状态，避免只看到 ret != 1。
+        ADD_FAILURE() << "按需加载后绑定失败：d3d9=" << has_d3d9 << " dinput8=" << has_dinput8
                       << " bind_ret=" << ret;
     }
     ASSERT_EQ(ret, 1L) << "目标尚未加载 d3d9.dll / dinput8.dll 时也必须能绑上（按需加载兜底）";

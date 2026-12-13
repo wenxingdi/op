@@ -3,6 +3,24 @@
 > 基线：上游 0.4.8.3（6d6b285，2026-07-07）。以下为本仓库自有迭代记录。
 > 位置：`docs/CHANGELOG.md`（已纳入版本库，每次 fix/feat 提交后追加）；`doc2/CHANGELOG.md` 为历史副本（doc2/ 在 .gitignore）。
 
+### 2026-12-13 fix：移除字体平滑 API（OpCheckFontSmooth / OpSetFontSmooth / OpCheckFontSmoothType）
+
+**为什么删**：本机 Windows 拒绝 `SPI_SETFONTSMOOTHING`——`SystemParametersInfoW` 返回 BOOL 0、
+`GetLastError` 恒 0、读回值不变；用同线程、同参数、同 flags 直接调 Win32 复现同样结果，
+说明是系统侧行为而不是封装层缺陷。写不进去的写入接口无法验收，用户决定不再保留该功能。
+
+**删了什么**（C ABI 3 个 + C++ 3 个 + 绑定 2 套 + 1 条用例）：
+
+- `include/op_c_api.h`：`OpCheckFontSmooth` / `OpSetFontSmooth` / `OpCheckFontSmoothType` 声明与注释块。
+- `include/libop.h`：`op::Op::CheckFontSmooth` / `SetFontSmooth` / `CheckFontSmoothType` 声明。
+- `libop/c_api/op_c_api.cpp`、`libop/op/OpSystem.cpp`：对应实现（`SPI_GET/SETFONTSMOOTHING` 调用点全清）。
+- `swig/op_wrap.cxx`、`swig/pyop.py`（SWIG 4.4.1 重新生成）与副本 `python/pyop/_binding.py`；
+  `bindings/python/op/_ffi.py`、`bindings/python/op/api.py` 的 ctypes 层。
+- `tests/system_api_test.cpp`：删掉 `SystemApiTest.FontSmoothQueryIsReversible`（唯一会改写该 SPI 设置的用例）。
+
+**ABI 影响**：这三个名字属于 x64 整合期新增的 81 个导出（整合后 555 个），
+`docs/op_export_def.json` 记录的 474 个基线导出里没有它们 → 移除后剩 552 个导出，原有导出名一个不少。
+
 ### 2026-12-12 第七十四批（perf：减少 FindColorBlockEx 密集结果的字符串临时分配）
 
 `FindColorBlockEx` 与聚类模式 `FindColorBlockExS` 直接追加坐标数字和分隔符，避免每个坐标先创建多个临时宽字符串。扫描、坐标顺序、输出格式、1800 条上限和公开接口保持不变。

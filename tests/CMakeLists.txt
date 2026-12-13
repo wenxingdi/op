@@ -350,6 +350,10 @@ set(OP_TEST_SOURCES
   "../libop/image/ImageSearchAlgorithms.cpp"
   "${OP_COM_I_C}"
 )
+# x64-only end-to-end regression for SSE2 SAD lane reduction.
+if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+  list(APPEND OP_TEST_SOURCES "image_sad_reduction_test.cpp")
+endif()
 set_source_files_properties("${OP_COM_I_C}" PROPERTIES GENERATED TRUE)
 
 if(OP_HAS_OPENCV_SOURCES AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/opencv_test.cpp")
