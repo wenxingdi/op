@@ -3,6 +3,31 @@
 > 基线：上游 0.4.8.3（6d6b285，2026-07-07）。以下为本仓库自有迭代记录。
 > 位置：`docs/CHANGELOG.md`（已纳入版本库，每次 fix/feat 提交后追加）；`doc2/CHANGELOG.md` 为历史副本（doc2/ 在 .gitignore）。
 
+### 2026-12-13 docs/feat：x64 静态单 DLL 收尾（发布件同步、入口冒烟、旧工作树归档）
+
+**成品**：`build/nmake-x64-static-Release/libop/op_c_api_x64.dll` 61,832,192 B，SHA-256
+`3d7b457403a0f4052ee18bb7f9526e853883fa25d160f591c953e4a50ac9c8a0`，552 导出、FP32 无损压缩
+内嵌 4 个 `OCRMODEL` 资源、无 sidecar。验收报告 `docs/2026-12/x64单DLL_验收报告_20261213.md`。
+
+**发布件同步**（`scripts/build/sync_release.py --src build/nmake-x64-static-Release/libop`）：
+GMAJ `resource/op_runtime/dll` 1 个 DLL + `python/op/_ffi.py`、`api.py`；OPTool 5 处 `Dll` 目录各 2 个 DLL；
+仓库内 `bin/x64` 与 `bindings/python/op/bin/x64` 各 2 个。全部 sha1 复核一致，旧件备份在
+`workbench/sync_backup_20261213_1652`。
+
+**入口冒烟**（`workbench/tmp/smoke_py_com_static_20261213.py`，12/12 PASS）：
+- Python：`import op`、`Op()`（ver 5.2.0）、真实截图 OCR 出「任务追踪面板数据十」、`load_image_bmp`、
+  `find_pic_from_mem` 命中 `(640,354)` + 4 点像素回验 + 搜索矩形左移反控返回 -1、`OpDestroy`。
+- COM：免注册 `DllGetClassObject` → `CreateInstance` → vtable 槽 7 `Ver()` = `5.2.0`，未写注册表。
+
+**旧工作树归档**：`op-perf` / `op-min` / `onedll` 三棵工作树已 `git worktree remove`，分支与提交保留在共享
+对象库；打 tag `v2026-12-13-stable`（已推 origin）；全量备份 `backup/2026-12-13_stable`（50 项，
+`--verify` 通过）。归档前抢救 `onnxruntime-win-x86-1.19.2-static`（792,370,780 B）到
+`op/build/_deps/onnxruntime/`，否则 x86 静态链接需重新获取。
+
+**新增文档**：`docs/2026-12/x86_问题清单_20261213.md`（x86 现状落后、9 条硬约束、6 步待办）、
+`docs/2026-12/x64单DLL_交接汇总_20261213.md`。INDEX 中 2026-11 三篇「FP16 拍板」结论已标注过期，
+现役口径为 v6 FP32 + 无损压缩。
+
 ### 2026-12-13 fix：移除字体平滑 API（OpCheckFontSmooth / OpSetFontSmooth / OpCheckFontSmoothType）
 
 **为什么删**：本机 Windows 拒绝 `SPI_SETFONTSMOOTHING`——`SystemParametersInfoW` 返回 BOOL 0、
