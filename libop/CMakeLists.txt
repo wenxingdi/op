@@ -216,6 +216,9 @@ set(OP_WINDOW_SOURCES
 
 set(OP_IMAGE_SOURCES
   "image/ImageSearchAlgorithms.cpp"
+  # 灰度+积分图的 AVX2 内核（2026-12-13 perf6）：单独翻译单元，单独 /arch:AVX2。
+  # 见下方 set_source_files_properties —— 绝不能给整个 libop 加这个开关。
+  "image/GraySumAvx2.cpp"
   "image/ImageSearchService.cpp"
   # 音频音量（2026-11-21，WASAPI 会话级 + 系统级）
   "audio/AudioService.cpp"
@@ -652,6 +655,14 @@ if(OP_HAS_OPENCV)
   list(APPEND OP_PRIVATE_INCLUDE_DIRS "${OP_OPENCV_INCLUDE_DIR}")
 endif()
 list(APPEND OP_PRIVATE_INCLUDE_DIRS "${OP_COM_GENERATED_DIR}")
+
+# 灰度+积分图的 AVX2 内核只在这一个文件上开 /arch:AVX2（2026-12-13 perf6）。
+# ⚠ 绝不能给整个 libop（或整个工程）加这个开关：那样 SSE2-only 的老机器会执行到 VEX 指令
+# 直接 #UD。运行时是否真的走 AVX2 由 gray_sum_avx2_supported() 决定（它本身在
+# ImageSearchAlgorithms.cpp 里以普通指令集编译，见该函数的注释）。
+if(MSVC)
+  set_source_files_properties("image/GraySumAvx2.cpp" PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+endif()
 
 add_library(libop)
 # 整个 libop 目标统一 C++20。背景：此前只给 binding/BindingSession.cpp 等个别文件

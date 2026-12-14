@@ -23,14 +23,21 @@ import op  # noqa: E402
 W, H = 1600, 900
 
 
-def med_ms(fn, iterations, warmup=2):
+def med_ms(fn, expected, label, iterations, warmup=2):
+    def checked_call():
+        value = fn()
+        if value != expected:
+            raise RuntimeError(f"{label}: expected {expected!r}, got {value!r}")
+        return value
+
     for _ in range(warmup):
-        fn()
+        checked_call()
     s = []
     for _ in range(iterations):
         t0 = time.perf_counter()
-        fn()
-        s.append((time.perf_counter() - t0) * 1000.0)
+        checked_call()
+        elapsed = (time.perf_counter() - t0) * 1000.0
+        s.append(elapsed)
     return statistics.median(s)
 
 
@@ -53,15 +60,19 @@ def main():
     sides = {}
     for side, dll in (("a", args.a.resolve()), ("b", args.b.resolve())):
         o = op.Op(dll_path=str(dll))
-        o.set_display_input("pic:" + pic_path)  # 一次性解码，后续 find_pic 只算
+        if not o.set_display_input("pic:" + pic_path):
+            raise RuntimeError(f"{side}: set_display_input(pic:) failed for {pic_path}")
         sides[side] = o
 
     # 每个用例：(名字, 调用方式, 判据) —— 判据保证两边真的在算同一件事
+    # text_src intentionally contains no template blocks, so every case is a
+    # deterministic miss.  Check the public result on warmup and every timed
+    # call; otherwise one side could fail early and appear artificially fast.
     cases = [
-        ("find_pic_fixed_only", lambda o: o.find_pic(0, 0, W, H, "", "000000", 0.9)),
-        ("find_pic_1tpl_miss", lambda o: o.find_pic(0, 0, W, H, one, "000000", 0.9)),
-        ("find_pic_8tpl_miss", lambda o: o.find_pic(0, 0, W, H, eight, "000000", 0.9)),
-        ("find_pic_ex_8tpl", lambda o: o.find_pic_ex(0, 0, W, H, eight, "000000", 0.9)),
+        ("find_pic_fixed_only", lambda o: o.find_pic(0, 0, W, H, "", "000000", 0.9), (-1, -1, -1)),
+        ("find_pic_1tpl_miss", lambda o: o.find_pic(0, 0, W, H, one, "000000", 0.9), (-1, -1, -1)),
+        ("find_pic_8tpl_miss", lambda o: o.find_pic(0, 0, W, H, eight, "000000", 0.9), (-1, -1, -1)),
+        ("find_pic_ex_8tpl", lambda o: o.find_pic_ex(0, 0, W, H, eight, "000000", 0.9), ""),
     ]
 
     report = {"a": str(args.a.resolve()), "b": str(args.b.resolve()),
@@ -69,12 +80,12 @@ def main():
 
     print(f"size={W}x{H} rounds={args.rounds} iter={args.iterations}")
     print(f"{'case':<22} {'A(ms)':>9} {'B(ms)':>9} {'B/A':>8}  逐轮比值")
-    for name, fn in cases:
+    for name, fn, expected in cases:
         ta, tb = [], []
         ratios = []
         for _ in range(args.rounds):
-            ma = med_ms(lambda: fn(sides["a"]), args.iterations)
-            mb = med_ms(lambda: fn(sides["b"]), args.iterations)
+            ma = med_ms(lambda: fn(sides["a"]), expected, f"A/{name}", args.iterations)
+            mb = med_ms(lambda: fn(sides["b"]), expected, f"B/{name}", args.iterations)
             ta.append(ma)
             tb.append(mb)
             ratios.append(mb / ma if ma > 0 else 0.0)

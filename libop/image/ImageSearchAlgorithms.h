@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 #include <memory>
+#include <algorithm> // clear_sum_borders 用 std::fill（原本靠 .cpp 里间接包含，移进头文件后要显式带）
 
 namespace op::image {
 
@@ -44,6 +45,32 @@ int check_transparent(Image *img);
 void get_match_points(const Image &img, vector<uint> &points, int transparent_count = 0);
 // 预处理找图模板，避免同一张图在多次查找时重复转灰度或提取透明点。
 void build_pic_match_template(Image &img, PicMatchTemplate &match);
+
+// 积分图只依赖第 0 行与第 0 列作为零边界：填充循环只写行 1..h、列 1..w，
+// region_sum 的四角取值也只在 [0,w]x[0,h] 内。因此不必清整图（1600x900 要写 5.7MB），
+// 只清这两条边（w+1+h 个 int，约 10KB），被写的格子集合与被读的零值集合都与整图清零完全相同。
+inline void clear_sum_borders(Image &sum) {
+    const int w = sum.width;  // = gray.width + 1
+    const int h = sum.height; // = gray.height + 1
+    int *row0 = sum.ptr<int>(0);
+    std::fill(row0, row0 + w, 0);
+    for (int y = 1; y < h; ++y)
+        sum.ptr<int>(y)[0] = 0;
+}
+
+// ---- 灰度图 + 积分图：两种指令集实现（2026-12-13 perf6）----
+// 两者语义逐位相同：灰度 = (R*299 + G*587 + B*114 + 500) / 1000（整数除法），
+// 同一趟遍历里做行内前缀和并叠加到上一行；行尾不足一个向量的像素走标量补扫。
+// 拆成两个自由函数的目的有两条，缺一不可：
+//   1) 运行时分派：AVX2 版单独一个翻译单元、单独以 /arch:AVX2 编译，
+//      老机器上只有 SSE2 时**绝不会执行到 VEX 指令**（执行到就直接 #UD）；
+//   2) 可对拍：等价性测试会把两版在同一份图上各跑一遍，逐字节比较 _gray 与 _sum。
+// 参数是输出缓冲而不是成员，正是为了让测试能并排跑两份结果。
+void build_gray_and_sum_sse2(ImageBin &gray, Image &sum, const Image &src4);
+void build_gray_and_sum_avx2(ImageBin &gray, Image &sum, const Image &src4);
+// AVX2 是否真的能用：CPUID.7.0:EBX[5] + OSXSAVE + XCR0 的 YMM 位。
+// 少查 XCR0 是老坑：CPU 支持但系统没开 YMM 上下文保存时，AVX2 指令仍然 #UD。
+bool gray_sum_avx2_supported();
 // 像素值求和
 int inline sum(uchar *begin, uchar *end) {
     int s = 0;

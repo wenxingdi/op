@@ -4,6 +4,7 @@
 #include "ocr/OcrTuning.h"
 #include <intrin.h>
 #include <emmintrin.h>
+#include <immintrin.h>
 #include <algorithm>
 
 namespace {
@@ -1788,18 +1789,6 @@ void ImageSearchAlgorithms::build_colbits() {
     }
 }
 
-// 积分图只依赖第 0 行与第 0 列作为零边界：填充循环只写行 1..h、列 1..w，region_sum 的
-// 四角取值也只在 [0,w]x[0,h] 内。因此不必清整图（1600x900 要写 5.7MB），只清这两条边
-// （w+1+h 个 int，约 10KB），被写的格子集合与被读的零值集合都与整图清零完全相同。
-static void clear_sum_borders(Image &sum) {
-    const int w = sum.width; // = gray.width + 1
-    const int h = sum.height; // = gray.height + 1
-    int *row0 = sum.ptr<int>(0);
-    std::fill(row0, row0 + w, 0);
-    for (int y = 1; y < h; ++y)
-        sum.ptr<int>(y)[0] = 0;
-}
-
 void ImageSearchAlgorithms::record_sum(const ImageBin &gray) {
     // 本函数把 _sum 改写成 gray 的积分图 —— 找图缓存里那份"源图积分图"已被抹掉，必须作废。
     invalidate_gray_sum_cache();
@@ -1877,6 +1866,8 @@ inline void gray8_from_bgra(const unsigned char *psrc, __m128i &g0, __m128i &g1)
 // SSE2 快路径（2026-12-13 perf4）：灰度转换与积分图在**同一次**遍历里做 —— 若先 SIMD 算灰度
 // 写盘、再扫一遍做前缀和，等于多付一整趟 1.44M 字节的读写，收益会被吃掉。所以这里一次
 // 处理 8 像素：pmaddwd 出灰度 → 打包写 _gray 低位 → 组内前缀和叠 prev 写 _sum。
+// 分派与缓存登记。实现有两个翻译单元：本文件的 SSE2 版、GraySumAvx2.cpp 的 AVX2 版。
+// 逐位等价由 tests/gray_sum_avx2_test.cpp 对拍保证；分派依据见 gray_sum_avx2_supported()。
 void ImageSearchAlgorithms::build_gray_and_sum(const Image &src4) {
     const int w = src4.width;
     const int h = src4.height;
@@ -1885,14 +1876,57 @@ void ImageSearchAlgorithms::build_gray_and_sum(const Image &src4) {
         _sum.clear();
         return;
     }
+    // AVX2 版单独以 /arch:AVX2 编译：CPU/OS 不支持时绝不能落进去（VEX 指令 => #UD）。
+    if (gray_sum_avx2_supported())
+        build_gray_and_sum_avx2(_gray, _sum, src4);
+    else
+        build_gray_and_sum_sse2(_gray, _sum, src4);
+    // 缓存建立完成：记下这次用的源图身份/代次，以及 _gray/_sum 的内容代次。
+    // 放在函数尾部而不是调用方：build_gray_and_sum 是唯一的"正确内容"生产者，
+    // 由它自己登记，调用方就不可能登记错代次（早先想放在 ensure_ 里，但那样
+    // 一旦有人直接调 build_gray_and_sum，缓存就会记成"未建立"而永不命中）。
+    _gs_valid = true;
+    _gs_pdata = reinterpret_cast<const unsigned char *>(src4.pdata);
+    _gs_w = w;
+    _gs_h = h;
+    _gs_src_epoch = _src_epoch;
+    _gs_built = _gs_token;
+}
 
-    _gray.create(w, h);
-    _sum.create(w + 1, h + 1);
-    clear_sum_borders(_sum);
+// AVX2 可用性检测。**必须**放在本文件（普通编译）而不是 GraySumAvx2.cpp：
+// 那个文件整体以 /arch:AVX2 编译，连检测函数自己都会被编成 AVX2 代码 ——
+// 还没检测完就先执行了 AVX2 指令，SSE2-only 机器直接 #UD。
+bool gray_sum_avx2_supported() {
+    static const bool supported = [] {
+        int regs[4] = {0, 0, 0, 0};
+        __cpuid(regs, 0);
+        if (regs[0] < 7) // 最大 basic leaf < 7 ⇒ 没有 AVX2 位可查
+            return false;
+        __cpuid(regs, 1);
+        const bool osxsave = (regs[2] & (1 << 27)) != 0;
+        const bool avx = (regs[2] & (1 << 28)) != 0;
+        if (!osxsave || !avx)
+            return false;
+        // 光 CPUID 说有 AVX 还不够：XCR0 的 XMM(bit1)/YMM(bit2) 必须都被系统置位，
+        // 否则操作系统不保存 ymm 上下文，AVX 指令一执行就 #UD（老系统 / 虚拟机常见）。
+        if ((_xgetbv(0) & 0x6) != 0x6)
+            return false;
+        __cpuidex(regs, 7, 0);
+        return (regs[1] & (1 << 5)) != 0; // EBX.5 = AVX2
+    }();
+    return supported;
+}
 
-    unsigned char *grow = _gray.pixels.data();
-    int *prev = _sum.ptr<int>(0);
-    int *cur = _sum.ptr<int>(1);
+void build_gray_and_sum_sse2(ImageBin &gray, Image &sum, const Image &src4) {
+    const int w = src4.width;
+    const int h = src4.height;
+    gray.create(w, h);
+    sum.create(w + 1, h + 1);
+    clear_sum_borders(sum);
+
+    unsigned char *grow = gray.pixels.data();
+    int *prev = sum.ptr<int>(0);
+    int *cur = sum.ptr<int>(1);
     const unsigned char *psrc = src4.pdata;
     for (int y = 0; y < h; ++y) {
         int run = 0;
@@ -1931,18 +1965,8 @@ void ImageSearchAlgorithms::build_gray_and_sum(const Image &src4) {
         }
         grow += w;
         prev = cur;
-        cur += _sum.width;
+        cur += sum.width;
     }
-    // 缓存建立完成：记下这次用的源图身份/代次，以及 _gray/_sum 的内容代次。
-    // 放在函数尾部而不是调用方：build_gray_and_sum 是唯一的"正确内容"生产者，
-    // 由它自己登记，调用方就不可能登记错代次（早先想放在 ensure_ 里，但那样
-    // 一旦有人直接调 build_gray_and_sum，缓存就会记成"未建立"而永不命中）。
-    _gs_valid = true;
-    _gs_pdata = reinterpret_cast<const unsigned char *>(src4.pdata);
-    _gs_w = w;
-    _gs_h = h;
-    _gs_src_epoch = _src_epoch;
-    _gs_built = _gs_token;
 }
 
 // 找图的灰度/积分图缓存闸门（判据见头文件注释）。

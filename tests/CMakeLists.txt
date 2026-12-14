@@ -185,6 +185,8 @@ set(OP_TEST_SOURCES
   "image_borrow_test.cpp"
   # 找图灰度/积分图缓存（2026-12-13，perf5）：命中计数 + 四条失效路径。
   "image_gray_sum_cache_test.cpp"
+  # 灰度+积分图 AVX2 内核 vs SSE2 内核逐字节对拍（2026-12-13 perf6）。
+  "gray_sum_avx2_test.cpp"
   "yolo_test.cpp"
   "yolo_task_test.cpp"
   # YOLO 任务族 Ex2 过滤变体（2026-11-26）：classify/segment/pose/obb 的过滤/截断/JSON 契约
@@ -354,8 +356,17 @@ set(OP_TEST_SOURCES
   # ImageSearchAlgorithms 并调其 bin_ocr / 私有 _colbits，这些都不是 op.def 导出符号。
   # 本文件只依赖 base/Utils.h（其中的 setlog 调用已被注释掉），不引入额外链接依赖。
   "../libop/image/ImageSearchAlgorithms.cpp"
+  # 灰度+积分图 AVX2 内核（2026-12-13 perf6）：与 libop 侧是同一份源文件，测试目标也直接
+  # 编它（op_test 是显式源列表，不链接 libop 静态库）。下面必须在本目录作用域**再设一次**
+  # /arch:AVX2 —— set_source_files_properties 是按路径字符串匹配的，libop 目录里设的
+  # "image/GraySumAvx2.cpp" 与这里的 "../libop/image/GraySumAvx2.cpp" 不是同一个键。
+  "../libop/image/GraySumAvx2.cpp"
   "${OP_COM_I_C}"
 )
+
+if(MSVC)
+  set_source_files_properties("../libop/image/GraySumAvx2.cpp" PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+endif()
 # x64-only end-to-end regression for SSE2 SAD lane reduction.
 if(CMAKE_SIZEOF_VOID_P EQUAL 8)
   list(APPEND OP_TEST_SOURCES "image_sad_reduction_test.cpp")
