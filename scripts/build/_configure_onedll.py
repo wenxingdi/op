@@ -22,7 +22,7 @@ import shutil
 import subprocess
 import sys
 
-from _wb_build import REPO, VS, _find_msvc, _finish, _repo_path, _tool_env
+from _wb_build import REPO, VS, _find_msvc, _finish, _pin_console_codepage, _repo_path, _tool_env
 
 
 DEFAULT_BUILD = os.path.join(REPO, "build", "nmake-x64-static-Release")
@@ -47,6 +47,7 @@ def main(argv=None):
     parser.add_argument("--unpacked", action="store_true",
                         help="embed raw FP32 resources instead of losslessly packed resources")
     args = parser.parse_args(argv)
+    _pin_console_codepage()
     build_dir = _repo_path(args.build_dir or (UNPACKED_BUILD if args.unpacked else DEFAULT_BUILD))
     ort_dir = _repo_path(args.ort_dir)
     os.makedirs(build_dir, exist_ok=True)

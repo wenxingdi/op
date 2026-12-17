@@ -12,6 +12,7 @@
 立即返回真实退出码。完整输出写入所选构建目录的 _wb_build_out.txt，不同步发布件。
 """
 import argparse
+import ctypes
 import os
 import subprocess
 import sys
@@ -24,6 +25,23 @@ REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 BUILD = os.path.join(REPO, "build", "nmake-x64-Release")
 VS = r"D:\Program Files\Microsoft Visual Studio\2022\Professional"
 _VCTOOLS = os.path.join(VS, "VC", "Tools", "MSVC")
+
+
+def _pin_console_codepage(codepage=936):
+    """把控制台输出代码页钉死为 936：cl 的 /showIncludes 输出编码跟随它。
+
+    build.make 中 cmake_cl_compile_depends 的 --filter-prefix 是配置时的中文
+    前缀编码（CP936/GBK）。若在 UTF-8 控制台（CP65001）下构建，cl 输出 UTF-8
+    的“注意: 包含文件:”，匹配不到 GBK 前缀 ⇒ .obj.d 全为 0 字节 ⇒ 下次
+    dep-guard 判定依赖图损坏并强删全部 .obj 重编。配置和构建都必须走这里。
+    无控制台（pythonw 等）时 SetConsoleOutputCP 失败，静默忽略。
+    """
+    if os.name != "nt":
+        return
+    try:
+        ctypes.windll.kernel32.SetConsoleOutputCP(codepage)
+    except Exception:
+        pass
 
 
 def _find_msvc():
@@ -159,6 +177,7 @@ def main(argv=None, *, default_build_dir=BUILD, description=__doc__):
     parser.add_argument("targets", nargs="*", metavar="target",
                         help="NMake targets (default: op_x64 op_c_api_x64 op_test)")
     args = parser.parse_args(argv)
+    _pin_console_codepage()
     build_dir = _repo_path(args.build_dir)
     targets = args.targets or ["op_x64", "op_c_api_x64", "op_test"]
     if not os.path.isfile(os.path.join(build_dir, "Makefile")):

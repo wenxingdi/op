@@ -1,3 +1,4 @@
+import ctypes
 import os
 import subprocess
 import sys
@@ -6,6 +7,15 @@ import sys
 # _wb_build.py 只跑 nmake，不会重新生成 build.make（新增源文件会漏编）。
 #
 # 用法：python scripts/build/_wb_configure_x64.py
+
+# 与 _wb_build.py 的 _pin_console_codepage 同步：CMake 在配置时探测 cl 的
+# /showIncludes 前缀编码并写进 build.make，必须在 CP936 控制台下配置，
+# 否则构建期 cl 输出与 --filter-prefix 编码不一致 -> .obj.d 全为 0 字节。
+if os.name == "nt":
+    try:
+        ctypes.windll.kernel32.SetConsoleOutputCP(936)
+    except Exception:
+        pass
 
 MSVC = r"D:\Program Files\Microsoft Visual Studio\2022\Professional\VC\Tools\MSVC\14.44.35207"
 SDK = r"C:\Program Files (x86)\Windows Kits\10"
