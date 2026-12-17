@@ -24,12 +24,101 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#ifndef DIRECTINPUT_VERSION
+#define DIRECTINPUT_VERSION 0x0800
+#endif
+#include <dinput.h>
 #include <string>
 #include <thread>
 #include <tlhelp32.h> // TargetHasModule：从外部枚举目标进程模块
 #include <vector>
 
 namespace {
+
+struct DirectInputHostCheck {
+    HRESULT create_hr = E_FAIL;
+    HRESULT device_hr = E_FAIL;
+    bool device_available = false;
+};
+
+LRESULT CALLBACK DirectInputProbeWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+    return DefWindowProcW(hwnd, message, wparam, lparam);
+}
+
+DirectInputHostCheck CheckHostDirectInput8() {
+    DirectInputHostCheck result;
+    HMODULE module = LoadLibraryW(L"dinput8.dll");
+    if (!module) {
+        result.create_hr = HRESULT_FROM_WIN32(GetLastError());
+        return result;
+    }
+
+    const auto create = reinterpret_cast<decltype(&DirectInput8Create)>(GetProcAddress(module, "DirectInput8Create"));
+    if (!create) {
+        result.create_hr = HRESULT_FROM_WIN32(GetLastError());
+        FreeLibrary(module);
+        return result;
+    }
+
+    static constexpr wchar_t kClassName[] = L"OpDirectInputHostPreflight";
+    WNDCLASSW wc = {};
+    wc.lpfnWndProc = DirectInputProbeWndProc;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = kClassName;
+    if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+        result.create_hr = HRESULT_FROM_WIN32(GetLastError());
+        FreeLibrary(module);
+        return result;
+    }
+    HWND hwnd = CreateWindowExW(0, kClassName, L"DirectInput host preflight", WS_OVERLAPPEDWINDOW,
+                                20, 20, 160, 120, nullptr, nullptr, wc.hInstance, nullptr);
+    if (!hwnd) {
+        result.create_hr = HRESULT_FROM_WIN32(GetLastError());
+        FreeLibrary(module);
+        return result;
+    }
+    ShowWindow(hwnd, SW_SHOW);
+    UpdateWindow(hwnd);
+
+    MSG msg = {};
+    const DWORD start = GetTickCount();
+    do {
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        Sleep(10);
+    } while (GetTickCount() - start < 300);
+
+    static constexpr GUID kIidDirectInput8W =
+        {0xBF798031, 0x483A, 0x4DA2, {0xAA, 0x99, 0x5D, 0x64, 0xED, 0x36, 0x97, 0x00}};
+    IDirectInput8W *direct_input = nullptr;
+    result.create_hr = create(GetModuleHandleW(nullptr), DIRECTINPUT_VERSION, kIidDirectInput8W,
+                              reinterpret_cast<void **>(&direct_input), nullptr);
+    if (SUCCEEDED(result.create_hr) && direct_input) {
+        static constexpr GUID kGuidSysMouse =
+            {0x6F1D2B60, 0xD5A0, 0x11CF, {0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00}};
+        static constexpr GUID kGuidSysKeyboard =
+            {0x6F1D2B61, 0xD5A0, 0x11CF, {0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00}};
+        IDirectInputDevice8W *mouse = nullptr;
+        IDirectInputDevice8W *keyboard = nullptr;
+        const HRESULT mouse_hr = direct_input->CreateDevice(kGuidSysMouse, &mouse, nullptr);
+        const HRESULT keyboard_hr = direct_input->CreateDevice(kGuidSysKeyboard, &keyboard, nullptr);
+        result.device_available = SUCCEEDED(mouse_hr) || SUCCEEDED(keyboard_hr);
+        result.device_hr = result.device_available ? S_OK : mouse_hr;
+        if (FAILED(mouse_hr) && FAILED(keyboard_hr))
+            result.device_hr = keyboard_hr;
+        if (mouse)
+            mouse->Release();
+        if (keyboard)
+            keyboard->Release();
+        direct_input->Release();
+    }
+
+    DestroyWindow(hwnd);
+    FreeLibrary(module);
+    return result;
+}
 
 struct QuadrantCase {
     const wchar_t *label;
@@ -714,6 +803,19 @@ TEST(HookApiResolveCacheTest, CachesOnlyOnSuccessAndRetriesAfterFailure) {
 // （DisplayHook 的 ensure_render_modules / InputHook 的 load_dinput_vtables），
 // 只有一条坏掉时能立刻看出是哪一侧。
 TEST_F(HookCaptureTest, BindLoadsMissingGraphicsAndInputModulesOnDemand) {
+    const DirectInputHostCheck host_di = CheckHostDirectInput8();
+    if (host_di.create_hr == E_FAIL) {
+        GTEST_SKIP() << "Host DirectInput8Create unavailable in this session (hr=0x" << std::hex
+                     << static_cast<unsigned long>(host_di.create_hr)
+                     << "); on-demand injection assertions require DirectInput8Create to be usable";
+    }
+    ASSERT_TRUE(SUCCEEDED(host_di.create_hr))
+        << "DirectInput8Create preflight failed unexpectedly: hr=0x" << std::hex
+        << static_cast<unsigned long>(host_di.create_hr);
+    ASSERT_TRUE(host_di.device_available)
+        << "DirectInput8Create succeeded, but neither system mouse nor keyboard device could be created; hr=0x"
+        << std::hex << static_cast<unsigned long>(host_di.device_hr);
+
     const std::wstring plain = PlainCarrierExecutable();
     if (plain.empty() || GetFileAttributesW(plain.c_str()) == INVALID_FILE_ATTRIBUTES)
         GTEST_SKIP() << "plain_carrier 载体不存在（需先构建 plain_carrier 目标）";

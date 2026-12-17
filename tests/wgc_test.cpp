@@ -20,6 +20,45 @@ void PumpMessagesFor(int milliseconds) {
     }
 }
 
+bool WaitForDesktopPixel(HWND hwnd, int client_x, int client_y, COLORREF expected, COLORREF *last_color) {
+    if (!::IsWindow(hwnd))
+        return false;
+
+    POINT point = {client_x, client_y};
+    if (!::ClientToScreen(hwnd, &point))
+        return false;
+
+    HDC desktop = ::GetDC(nullptr);
+    if (!desktop)
+        return false;
+
+    int matching_samples = 0;
+    const ULONGLONG deadline = ::GetTickCount64() + 1500;
+    do {
+        const COLORREF actual = ::GetPixel(desktop, point.x, point.y);
+        if (last_color)
+            *last_color = actual;
+        if (actual == expected) {
+            if (++matching_samples >= 3) {
+                ::ReleaseDC(nullptr, desktop);
+                return true;
+            }
+        } else {
+            matching_samples = 0;
+        }
+        ::Sleep(30);
+    } while (::GetTickCount64() < deadline);
+
+    ::ReleaseDC(nullptr, desktop);
+    return false;
+}
+
+std::wstring ColorRefHex(COLORREF color) {
+    wchar_t text[7] = {};
+    swprintf_s(text, L"%02X%02X%02X", GetRValue(color), GetGValue(color), GetBValue(color));
+    return text;
+}
+
 class WgcTest : public ::testing::Test {
   protected:
     void SetUp() override {
@@ -180,14 +219,19 @@ TEST_F(WgcTest, NormalAutoCapturesPlainWindows) {
     long ret = 0;
     op.SetShowErrorMsg(3, &ret);
 
-    ret = 0;
-    op.BindWindow((long)(intptr_t)window.hwnd, L"normal.auto", L"windows", L"windows", 0, &ret);
-    ASSERT_EQ(ret, 1);
-
     // normal.auto 的普通窗口会优先 DXGI；DXGI 捕获的是桌面合成画面，需要窗口已可见且完成合成。
     SetForegroundWindow(window.hwnd);
     BringWindowToTop(window.hwnd);
     PumpMessagesFor(400);
+    COLORREF desktop_color = CLR_INVALID;
+    if (!WaitForDesktopPixel(window.hwnd, 60, 60, RGB(255, 0, 0), &desktop_color)) {
+        GTEST_SKIP() << "DXGI desktop fixture is not visibly composed at sample point; desktop pixel="
+                     << ColorRefHex(desktop_color);
+    }
+
+    ret = 0;
+    op.BindWindow((long)(intptr_t)window.hwnd, L"normal.auto", L"windows", L"windows", 0, &ret);
+    ASSERT_EQ(ret, 1);
 
     std::wstring color;
     op.GetColor(60, 60, color);
@@ -208,6 +252,13 @@ TEST_F(WgcTest, NormalDxgiFirstCaptureAfterBindUsesFreshFrame) {
     SetForegroundWindow(window.hwnd);
     BringWindowToTop(window.hwnd);
     PumpMessagesFor(400);
+
+    // Validate the desktop before binding: do not add a post-bind delay that masks stale first frames.
+    COLORREF desktop_color = CLR_INVALID;
+    if (!WaitForDesktopPixel(window.hwnd, 60, 60, RGB(255, 0, 0), &desktop_color)) {
+        GTEST_SKIP() << "DXGI desktop fixture is not visibly composed before bind; desktop pixel="
+                     << ColorRefHex(desktop_color);
+    }
 
     op::Op op;
     long ret = 0;
@@ -253,6 +304,15 @@ TEST_F(WgcTest, NormalDxgiMaximizeAfterBindCapturesClippedClientArea) {
     ASSERT_TRUE(GetClientRect(window.hwnd, &client));
     ASSERT_GT(client.right, 20);
     ASSERT_GT(client.bottom, 20);
+
+    COLORREF desktop_color = CLR_INVALID;
+    if (!WaitForDesktopPixel(window.hwnd, client.right - 12, client.bottom - 12, RGB(32, 32, 40), &desktop_color)) {
+        long unbind_ret = 0;
+        op.UnBindWindow(&unbind_ret);
+        EXPECT_EQ(unbind_ret, 1) << "DXGI desktop preflight skip must release the successful binding";
+        GTEST_SKIP() << "DXGI maximized fixture is not visibly composed at sample point; desktop pixel="
+                     << ColorRefHex(desktop_color);
+    }
 
     std::wstring color;
     op.GetColor(client.right - 12, client.bottom - 12, color);
