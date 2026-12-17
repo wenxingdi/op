@@ -3,6 +3,12 @@
 > 基线：上游 0.4.8.3（6d6b285，2026-07-07）。以下为本仓库自有迭代记录。
 > 位置：`docs/CHANGELOG.md`（已纳入版本库，每次 fix/feat 提交后追加）；`doc2/CHANGELOG.md` 为历史副本（doc2/ 在 .gitignore）。
 
+### 2026-12-17 docs：OP 项目整理与 master 主线收敛
+
+完成当前工作区 dirty 审阅、恢复点建立和本地开发线收敛：保留 `master` 作为唯一 local branch；历史分支先由 archive tags、全 refs bundle 和 origin perf/size refs 保护后清理；恢复点位于 `../backup/2026-12-17_consolidation/`，其中 `op-all-refs.bundle` 通过 `git bundle verify`，并保存 tracked dirty patch。
+
+同步修正主线与历史文档的 C++ target 口径、x64 回归统计、2026-12-14 历史快照和旧归档缺口。旧 2026-12-13 归档漏掉 `tests/system_input_recorder_test.cpp` 的 dirty bytes，当前文档明确该未知内容不可恢复；本整理未构建、未运行测试。
+
 ### 2026-12-14 verify：AVX2 灰度内核与静态单 DLL 当前验收
 
 `docs/2026-12/x64_AVX2与静态单DLL当前验收_20261214.md`

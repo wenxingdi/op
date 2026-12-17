@@ -8,7 +8,7 @@
 
 OP（Operator & Open）是一个面向 Windows 的自动化插件。它把窗口查找、后台绑定、截图、键鼠输入、找色找图、OCR、OpenCV、YOLO 检测和进程内存读写放在同一套接口里，方便脚本工具和桌面自动化程序直接调用。
 
-核心代码使用 C++17 实现，提供 COM 与 C API，支持 x86/x64。截图后端覆盖普通窗口、GDI、DXGI、WGC、DirectX Hook、OpenGL 和 OpenGL ES；字库、图片模板可以从本地文件加载，也可以从内存加载，适合把资源随程序一起打包。
+根工程默认使用 C++17；`libop` 目标在 `libop/CMakeLists.txt:13,673` 使用 C++20。项目提供 COM 与 C API，支持 x86/x64。截图后端覆盖普通窗口、GDI、DXGI、WGC、DirectX Hook、OpenGL 和 OpenGL ES；字库、图片模板可以从本地文件加载，也可以从内存加载，适合把资源随程序一起打包。
 
 ## OCR / YOLO（与上游的重要差异）
 
@@ -114,7 +114,7 @@ op = ctypes.windll.op_c_api_x64
 - Windows 10+ / VS2022（MSVC 14.44）/ Windows SDK 10.0.26100 / CMake / Python 3.12
 - 全新机器：`python build.py` 引导依赖 → cmake 配置 `build/nmake-x64-Release`（命令见指南）
 - 日常增量：`python scripts/build/_wb_build.py`
-- 测试：`powershell -File scripts/run_tests.ps1`（基线 270 ran / 262 PASS）
+- 测试：`powershell -File scripts/run_tests.ps1`。文档中的 270 ran / 262 PASS 是早期基线快照，不能与 2026-12-14 x64 验收的 979 executed / 946 PASS / 31 SKIP / 2 FAIL 混用；当前测试前置条件和超时要求见 [CLAUDE.md](CLAUDE.md)，最新 x64 统计见 [x64 CAPI 与 OPTool 冒烟补充](docs/2026-12/x64_CAPI与OPTool冒烟补充_20261214.md)。
 - 构建后同步发布件：`D:\AutoPro\OPTool\sync_op_dll.py`
 
 ## 许可证
