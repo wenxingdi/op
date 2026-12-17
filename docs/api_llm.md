@@ -1,6 +1,6 @@
 # OP 插件 API 速查（LLM 上下文版）
 
-> 源：`include/libop.h` · 449 个接口 · 生成于 2026-12-10 01:26 · 由 scripts/gen_api_reference.py 生成（勿手改）
+> 源：`include/libop.h` · 493 个接口 · 生成于 2026-12-15 09:14 · 由 scripts/gen_api_reference.py 生成（勿手改）
 
 调用约定：出参不传入，聚成返回值元组（顺序 = signature 的 → 后列表）；坐标为物理像素，绑定窗口后为客户区坐标；字符串 UTF-16。
 
@@ -39,7 +39,7 @@
 - `GetMachineCode() → (ret)` — 获取本机机器码（读注册表 MachineGuid，64 位视图；失败返回空串）。⚠️ 该值由 Windows 安装时生成，是本机唯一标识、属于设备指纹：仅在本机使用，不要直接作为授权令牌外传，也不要写进日志或 HTTP 请求体上传到远端；如确需对外标识设备，请先加盐哈希或改用业务侧账号 ID。
 - `IsElevated() → (ret)` — 检测当前进程是否以管理员权限运行. 1是 0否
 
-## Window 窗口（93）
+## Window 窗口（97）
 
 - `EnumWindow(parent, title, class_name, filter) → (ret)` — 根据指定条件,枚举系统中符合条件的窗口
 - `EnumWindowByProcess(process_name, title, class_name, filter) → (ret)` — 根据指定进程以及其它条件,枚举系统中符合条件的窗口
@@ -48,6 +48,10 @@
 - `FindWindow(class_name, title) → (ret)` — 查找符合类名或者标题名的顶层可见窗口
 - `FindWindowByProcess(process_name, class_name, title) → (ret)` — 根据指定的进程名字，来查找可见窗口
 - `FindWindowByProcessId(process_id, class_name, title) → (ret)` — 根据指定的进程Id，来查找可见窗口
+- `GetWindowThreadId(hwnd) → (ret)` — 获取指定窗口所在的线程ID
+- `EnumWindowByProcessId(process_id, title, class_name, filter) → (ret)` — 根据指定进程Id,枚举系统中符合条件的窗口（filter 语义同 EnumWindow）
+- `EnumWindowSuper(spec, find_type, sort) → (ret)` — 按「类名 + 标题 + 进程 + 层级」四维条件枚举窗口（2026-12-10）。
+- `FindWindowSuper(spec, hwnd) → (ret)` — 单个窗口是否满足 EnumWindowSuper 的 spec 条件：1=满足 0=不满足/非法
 - `FindWindowEx(parent, class_name, title) → (ret)` — 查找符合类名或者标题名的顶层可见窗口,如果指定了parent,则在parent的第一层子窗口中查找
 - `GetClientRect(hwnd) → (x1, y1, x2, y2, ret)` — 获取窗口客户区域在屏幕上的位置。坐标与尺寸均为「截帧口径」：目标窗口 DPI 不感知时
 - `GetClientSize(hwnd) → (width, height, ret)` — 获取窗口客户区域的宽度和高度（截帧口径，与 Capture 出的图尺寸相同）
@@ -150,7 +154,7 @@
 - `IsBind() → (ret)` — 判定当前对象是否已绑定窗口.
 - `GetDisplayMethod() → (ret)` — 获取当前实际生效的图色模式名（"normal"/"gdi2"/"dx2"/"dx.d3d11"/"normal.wgc"/"opengl.nox" …）。
 
-## Input 键鼠输入（54）
+## Input 键鼠输入（61）
 
 - `GetCursorPos() → (x, y, ret)` — 获取鼠标位置.
 - `GetCursorShape() → (ret)` — 获取当前鼠标形状: visible,hash,width,height,hotX,hotY.
@@ -189,6 +193,9 @@
 - `WheelDown() → (ret)` — 滚轮向下滚
 - `WheelUp() → (ret)` — 滚轮向上滚
 - `SetMouseDelay(type, delay) → (ret)` — 设置鼠标单击或者双击时,鼠标按下和弹起的时间间隔
+- `GetMouseSpeed() → (ret)` — 获取鼠标移动速度（1~20，系统控制面板指针速度；读不到返回 0）
+- `SetSimMode(mode) → (ret)` — 模拟方式：0=硬件级（真实 SendInput，会产生完整鼠标轨迹与系统加速）
+- `EnableMouseAccuracy(enable) → (ret)` — 鼠标精确模式：1=关闭系统指针加速/速度曲线，按 1:1 像素移动（推荐脚本使用）
 - `GetKeyState(vk_code) → (ret)` — 获取指定的按键状态.(前台信息,不是后台)
 - `KeyDown(vk_code) → (ret)` — 按住指定的虚拟键码
 - `KeyDownChar(vk_code) → (ret)` — 按住指定的虚拟键码
@@ -203,11 +210,15 @@
 - `SetInputMonitor(callback, user) → (ret)` — 传 callback=nullptr 取消监听。
 - `InputRecord(action, path) → (retpath, ret)` — 录制。
 - `InputRecordGetPath() → (retpath)` — 取"最近一次录制（或正在录制）"的文件路径；没录过返回空串。
+- `InputRecordSystem(action, path) → (retpath, ret)` — 系统级采集（录**真人的**键鼠操作，2026-12-10 第八批）。
+- `InputRecordSystemEx(action, path, opts) → (retpath, retjson, ret)` — 细粒度选项版：opts 为 JSON，例如 {"capture_injected":0,"capture_keyboard":1,
+- `SetPlaybackSmooth(enable) → (ret)` — 回放时是否对移动轨迹补点（Catmull-Rom，默认开）。关掉后逐点照放，
+- `GetPlaybackSmooth() → ret` — 
 - `InputPlayback(action, path, speed, loop) → (retjson, ret)` — 回放。
 - `InputSyncLink(master, slave, enable) → (ret)` — 主从同步：把 master 实例产生的输入事件**异步**投递到 slave 实例。
 - `InputSyncStatus() → (retjson)` — 主从链路诊断（本实例视角）：
 
-## Image 图色（33）
+## Image 图色（34）
 
 - `Capture(x1, y1, x2, y2, file_name) → (ret)` — 抓取指定区域(x1, y1, x2, y2)的图像, 保存为file
 - `CmpColor(x, y, color, sim) → (ret)` — sim 语义注意（继承大漠，各家族不一致，传参前请确认）：
@@ -231,6 +242,7 @@
 - `RGB2HSV(r, g, b) → (h, s, v, ret)` — RGB 转 HSV：H∈[0,360)，S/V∈[0,100]，均为 double。分量越界按 0/255 截断。
 - `Hex2HSV(color) → (h, s, v, ret)` — 颜色串转 HSV（颜色串格式同 Hex2RGB），输出口径同 RGB2HSV。
 - `GetColorHex(r, g, b) → (ret)` — RGB 分量转 "RRGGBB"（大写），分量越界按 0/255 截断。
+- `SwapRB(color) → (ret)` — 红蓝互换（批 A 2026-12-10，迁移自 dx 的 RGB2BGR/BGR2RGB）。
 - `SetDisplayInput(mode) → (ret)` — 设置图像输入方式，默认窗口截图
 - `LoadPic(file_name) → (ret)` — 显式加载图片进全局缓存（FindPic 引用缓存名；源文件变更后须重新 Load 刷新）
 - `FreePic(file_name) → (ret)` — 从全局缓存释放指定图片
@@ -284,7 +296,7 @@
 - `CvEdgeMatchTemplate(x, y, width, height, template_name, threshold) → (retjson, ret)` — 边缘匹配，返回命中 JSON 数组
 - `CvShapeMatchTemplate(x, y, width, height, template_name, threshold) → (retjson, ret)` — 形状匹配，返回命中 JSON 数组
 
-## OCR 文字识别（138）
+## OCR 文字识别（170）
 
 - `SetOcrEngine(path_of_engine, dll_name, argv) → ret` — 选择 OCR 引擎并透传启动参数。engine: "onnx"/空/任意未知名=内置 ONNX（默认）。
 - `OcrWarmup() → (ret)` — OCR 预热（P2 第二十六批 2026-10-16，对齐 OLA OcrWarmup）：触发引擎懒加载 + 一次小图推理，
@@ -400,9 +412,41 @@
 - `DeleteFile(file_name) → (ret)` — 删除文件
 - `GetFileSize(file_name) → (size, ret)` — 文件大小（字节，int64）。ret=1 成功，0 失败。
 - `ReadFileString(file_name) → (retstr)` — 读取文本文件全部内容（按 UTF-8 解码；BOM 自动剔除）。失败/空文件返回空串。
+- `Is64Bit() → (ret)` — 系统信息族。失败约定：数值类返回 -1，字符串类返回空串（与 dx 对齐）。
+- `GetOsType() → (ret)` — 系统类型：0=未知 1=Win7 2=Win8 3=Win8.1 4=Win10 5=Win11 100=Server。
+- `GetOsBuildNumber() → (ret)` — 系统 build 号（如 18363）。
+- `GetCpuUsage() → (usage, ret)` — CPU 使用率（整机 0~100；首次调用会采样约 200ms，后续按两次调用间隔计算）。
+- `GetMemoryUsage() → (total_mb, avail_mb, used_percent, ret)` — 物理内存：总量/可用量（MB）+ 使用率（0~100）。失败 ret=0。
+- `GetCpuType() → (ret)` — CPU 架构编号：0=未知 1=x86 2=x64 3=ARM/ARM64。
+- `GetCpuBrand() → (retstr)` — CPU 品牌字符串（如 "Intel(R) Core(TM) i7-9750H CPU @ 2.60GHz"）。
+- `GetCpuCount() → (ret)` — CPU 核心数（逻辑核）。
+- `GetDiskModel() → (retstr)` — 系统盘型号 / 固件版本 / 序列号。取不到返回空串。
+- `GetDiskReversion() → (retstr)` — 
+- `GetDiskSerial() → (retstr)` — 
+- `GetDir(type) → (retstr)` — 常用目录：0=当前工作目录 1=模块目录 2=系统目录 3=Windows 目录。
+- `GetLocale() → (retstr)` — 系统区域设置（dx 口径：语言 ID 数字串，如 "2052"）。
+- `SetLocale(locale) → (ret)` — 设置进程区域/线程 UI 语言（接受 "2052" 或 "zh-CN"）。ret=1 成功。
+- `GetNetTime() → (retstr)` — 网络时间（YYYY-MM-DD HH:MM:SS，本地时区）。默认 time.windows.com:123；可传 host:port 用于内网 NTP。
+- `GetNetTimeByTimeServer(server) → (retstr)` — 
+- `DisablePowerSave() → (ret)` — 阻止系统待机/休眠/关屏（仅当前线程有效，返回后不恢复）。ret=1 成功。
+- `DisableScreenSave() → (ret)` — 关闭屏幕保护。ret=1 成功。
+- `DisableCloseDisplayAndSleep() → (ret)` — 同时阻止关屏与睡眠。ret=1 成功。
+- `EnablePowerSave() → (ret)` — 恢复默认电源行为（清掉本线程的 ExecutionState）。ret=1 成功。
+- `IsSurrpotVt() → (ret)` — 系统是否支持硬件虚拟化（Intel VT-x / AMD-V）；ret=1 支持。
+- `SetUAC(enable) → (ret)` — 关闭 UAC 的注册表开关（需重启生效，需管理员）：enable=1 关闭，0 开启。
+- `ExitOs(type) → (ret)` — 注销/关机/重启/休眠/睡眠：0=注销 1=关机 2=重启 3=休眠 4=睡眠。ret=1 已发起。
+- `GetDmCount() → (ret)` — 显示器数量。
+- `SetExitThread(enable) → (ret)` — 设置宿主进程退出线程标志（仅存入实例，本库不消费）。
+- `ReleaseRef() → (ret)` — C API 兼容占位：当前不维护实例引用计数，调用不影响实例生命周期。ret=1。
 - `WriteStringToFile(file_name, content) → (ret)` — 写入文本文件（UTF-8 带 BOM，覆盖写）。ret=1 成功。
 - `GetFileName(file_path, flag) → (retstr)` — 路径解析：flag 0=文件名含扩展名 1=仅文件名 2=仅扩展名(含.) 3=目录部分
 - `ToAbsolutePath(path) → (retstr)` — 相对路径转绝对路径（不做存在性检查，仅规范化 .\ ..\ 与斜杠）
+- `ReadIni(file_name, section, key, def_value) → (retstr)` — 标准 INI 文本（UTF-8 带 BOM）；节名/键名大小写不敏感；写回保留注释与节顺序。
+- `WriteIni(file_name, section, key, value) → (ret)` — 
+- `DeleteIni(file_name, section, key) → (ret)` — 删除单个键；键不存在视为成功
+- `DeleteIniSection(file_name, section) → (ret)` — 删除整个节（含节内全部键）；节不存在视为成功
+- `EnumIniSection(file_name) → (retstr)` — 枚举节名/键名，返回 "a|b|c"；section 传空串=枚举全文所有键
+- `EnumIniKey(file_name, section) → (retstr)` — 
 - `KeyPressHotkey(combo) → (ret)` — 发送组合键，combo 形如 "ctrl+alt+a" / "shift+f1" / "win+d"。修饰键支持 ctrl/control/alt/shift/win，主键支持
 - `GetWindowScale(hwnd) → (retstr)` — 取窗口实际缩放系数（1.00=96DPI 无缩放），两位小数字符串如 "1.25"；失败返回空串。
 - `TerminateProcess(pid) → (ret)` — 按 PID 终止进程（不限树）；TerminateProcessTree 先父后子递归终止整棵进程树。
